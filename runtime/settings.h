@@ -94,7 +94,7 @@ typedef struct {
     float touch_pos[TOUCH_NCTL][2];  // each on-screen control's place, a share of the screen (negative: default)
     // The icon layout (ui/touch_controls.mm), in the world only - the classic one above stays in the game's menus:
     // touch_scheme 1 (0: the classic one everywhere), its controls' places of their own
-#define TOUCH_NCTL2 24
+#define TOUCH_NCTL2 25
     int touch_scheme;
     float touch_pos2[TOUCH_NCTL2][2];
     float touch_size[TOUCH_NCTL], touch_size2[TOUCH_NCTL2];  // each control's own size (times touch_scale; 0: 1)
@@ -107,6 +107,11 @@ typedef struct {
     // area a whole half of the screen
     bool touch_drag_camera, touch_sticks_hidden, touch_half_areas;
     float touch_drag_sens;
+    // The direct camera (hle/touch_cam.c): a drag turns the camera by its travel instead of tilting the stick, at
+    // touch_cam_sens (1: half the screen's width is half a turn), the pitch at touch_cam_sens_y of that,
+    // and touch_cam_aim of both while aiming (the bow, a throw, the scope)
+    bool touch_cam_direct;
+    float touch_cam_sens, touch_cam_sens_y, touch_cam_aim;
     float stick_deadzone;  // a controller's sticks: a round dead zone (share of the travel, 0-0.4), rescaled past it
                            // (hle/input.c): worn sticks that drift. 0: the game's own only
     int vibration;         // a controller's rumble from the game's vibration (hle/input.c), % (0: off; 100 by default)
@@ -116,6 +121,15 @@ typedef struct {
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     char mods_off[512];  // game mods turned off (runtime/mods.c: their folder names, separated by '|')
+    // Co-op (runtime/ui/coop_menu.mm; game 1.9.0 only). coop_enabled: the co-op actor overlay is built at boot, so
+    // rt_coop_wanted() (coop.c) must honour it; coop_tint: COOP_TINT_*; coop_port: the room's port when hosting;
+    // coop_name: the nickname (UTF-8, COOP_NAME_LEN); coop_addr: the last address joined; coop_room: the name of the
+    // room to create ("": "<nickname>'s room"). No password is stored.
+    bool coop_enabled;
+    int coop_tint, coop_port;
+    char coop_name[24];
+    char coop_room[24];
+    char coop_addr[128];
     char mods_code[512];  // game mods whose own modules (exefs/subsdkN) are loaded (runtime/mods.c; the same way)
 } Settings;
 
