@@ -36,7 +36,7 @@ O projeto parte do motor do **[LAS Recomp](https://github.com/peiikai/LASRecomp)
 > [!WARNING]
 > **Beta.** Testado principalmente em um celular (POCO F7 Ultra, Adreno 830, driver Mesa Turnip). O desempenho e a
 > compatibilidade variam entre aparelhos; espere bugs, sobretudo em GPUs ainda não testadas fisicamente. Veja as
-> [notas da 0.6.0-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.0-beta) e as
+> [notas da 0.6.1-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.1-beta) e as
 > [notas de desenvolvimento](docs/BOTW-PORT.md).
 
 ## Plataforma suportada
@@ -144,6 +144,8 @@ Windows, Linux e macOS podem continuar sendo usados como ambientes de desenvolvi
   port do SavageWind-Coop). Menus e tela inicial novos; câmera direta e botão do mapa nos controles touch (#623,
   #629); Mali: acertos do cache resolvidos na hora no r49+ (PR #529). O código do jogo precisa ser compilado de novo
   uma vez.
+- **0.6.1:** co-op com PC: **Jogar com PC (Savage Wind Co-op 0.3.0)** entra ou cria uma sala para o Savage Wind
+  Co-op 0.3.0 no mesmo Wi-Fi (dois jogadores, cada um no próprio mundo); o passo a passo do co-op está neste README.
 - **Problemas conhecidos:** a grama baixa só aparece de perto; reflexos da água podem acompanhar a câmera; o fundo
   do menu de pausa pode ficar preto no driver padrão da Qualcomm; Link pode piscar no primeiro golpe no modo nativo;
   a chuva cai mais devagar que no console.
@@ -215,10 +217,68 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
    **Configurações > Arquivos > Driver Vulkan**. Se o app informar que o driver Vulkan é antigo ao abrir, toque e
    segure o ícone do app e escolha **Escolher driver** antes de iniciar o jogo.
 
-Atualizar para a 0.6.0-beta exige compilar o código do jogo de novo uma vez (a tela inicial pede). Os shaders são
+Atualizar de uma versão anterior à 0.6.0-beta exige compilar o código do jogo de novo uma vez (a tela inicial pede); da
+0.6.0-beta para a 0.6.1-beta, não. Os shaders são
 compilados novamente uma vez, então os primeiros minutos podem ter travadinhas. Para relatar um problema, abra uma
 [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com celular, GPU, driver, versão do jogo e um log de
 **Configurações > Arquivos > Salvar um arquivo de log**.
+
+## Co-op (experimental)
+
+Até 4 celulares na mesma Hyrule, sem servidor nosso: os celulares conversam direto entre si. **Só na versão 1.9.0 do
+jogo**, e todos na sala precisam da mesma versão do app. É um port do lado do jogo do
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop). Pode haver dessincronias.
+
+**Em cada celular, uma vez:**
+
+1. Abra **Configurações > Multijogador**, ligue **Ativar co-op** e reinicie o jogo.
+2. Na mesma página, escolha um **Apelido** e a **Cor do marcador**.
+
+**Mesmo Wi-Fi:**
+
+1. O anfitrião carrega o save, abre **Configurações > Multijogador** e, em **Criar uma sala**, toca em **Criar sala**
+   (a **Senha da sala** é opcional no mesmo Wi-Fi). O botão só fica ativo depois que um save é carregado.
+2. Os outros também carregam um save, abrem a mesma página, acham a sala em **Salas nesta rede** e tocam em
+   **Entrar**. Se a lista ficar vazia, digite o endereço do anfitrião em **Entrar em uma sala > Endereço ou link** e
+   toque em **Entrar na sala**.
+
+**Pela internet:**
+
+1. O anfitrião cria a sala **com Senha da sala** (uma sala aberta não vai para a internet).
+2. Na sala, em **Jogar pela internet**, o anfitrião toca em **Gerar código de convite**, depois em **Copiar código de
+   convite**, e manda o código para os amigos. O código contém o IP do anfitrião: mande só para quem você conhece.
+3. Cada amigo copia o código, toca em **Colar convite** em **Entrar em uma sala** e depois em **Entrar na sala**.
+4. Se não conectar, o amigo toca em **Copiar código de resposta** e manda esse código de volta; o anfitrião toca em
+   **Colar código de resposta**. Se o app avisar que uma conexão direta provavelmente não funciona nessa rede, use o
+   [Tailscale](https://tailscale.com/) em todos os celulares (a sala mostra o **Endereço da VPN (Tailscale)** para
+   entrar) ou o mesmo Wi-Fi. Endereços IPv6 também funcionam.
+5. O uso de dados móveis é de cerca de 0,3 a 1 GB por hora em cada celular.
+
+**Mundo de quem:** depois de conectar, o convidado escolhe **Entrar no mundo do anfitrião** (jogar no mundo do
+anfitrião com o próprio Link: corações, vigor, itens e armaduras; o que o Link dele ganhar volta para o save dele ao
+sair, e o progresso do mundo fica com o anfitrião) ou **Só conectar** (cada um no próprio mundo, vendo os outros). O
+save do convidado nunca é alterado enquanto ele está no mundo do anfitrião.
+
+**Compartilhado:** os outros Links com equipamento e animações, inimigos (dano exato), baús, itens e progresso, hora e
+clima, lua de sangue, cavalos, runas, flechas, fogo e grama, NPCs, as Feras Divinas e o castelo, labirintos de
+giroscópio e raios.
+
+**Com um PC (0.6.1+):** um celular e um PC com o [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) 0.7.0-beta.1 e
+o [SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop) 0.3.0, dois jogadores, mesma versão 1.9.0 do jogo.
+
+1. No celular, ligue **Configurações > Multijogador > Jogar com PC (Savage Wind Co-op 0.3.0)**.
+2. O PC cria a sala: em **Jogar com um PC**, digite o **Endereço do PC** e o **Código da sala** que o menu Co-op dele
+   mostra, e toque em **Entrar na sala do PC**.
+3. O celular cria a sala: carregue um save, escolha a **Porta** (47000 por padrão) e um **Código da sala** (vazio: um
+   aleatório) em **Criar uma sala para um PC**, toque em **Criar sala para PC** e digite no PC o endereço deste celular
+   e o código.
+
+Cada um joga no próprio mundo (sem **Entrar no mundo do anfitrião**), vendo o outro, com inimigos, flechas e itens
+compartilhados. Use o mesmo Wi-Fi: o lado do PC não tem códigos de convite, Tailscale nem IPv6, então pela internet
+quem cria a sala precisa liberar a porta UDP no próprio roteador.
+
+Se algo der errado, abra uma [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com o log de **cada** celular
+(**Configurações > Arquivos > Salvar um arquivo de log**).
 
 ## Testando no Android (desenvolvedores)
 
