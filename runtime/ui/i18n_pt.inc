@@ -1412,8 +1412,6 @@
  "Remover jogador"},
 {"Disconnect this player from the room.",
  "Desconecte este jogador da sala."},
-{"Remove",
- "Remover"},
 {"Remove %s from the room and disconnect their voice?",
  "Remover %s da sala e desconectar a voz desse jogador?"},
 {"Remove player?",
