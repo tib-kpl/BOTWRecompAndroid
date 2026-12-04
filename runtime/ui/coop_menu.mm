@@ -19,6 +19,9 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
 
 #include <algorithm>
 #include <string>
@@ -53,6 +56,7 @@ const char *kScheme = "botwcoop://";
 char g_join[160];       // the address or link typed in Join a room
 char g_join_code[64];   // the password typed there
 char g_host_code[64];   // the password of the room to create
+char g_pc_join[160], g_pc_join_code[64];  // the PC host address and room code
 char g_port_buf[8];     // the port of the room to create (text)
 bool g_inited;
 bool g_joining;         // we started as a guest (to notice a refusal)
@@ -257,10 +261,10 @@ bool clean_name(char out[COOP_NAME_LEN]) {
 
 void room_name_now(char out[COOP_NAME_LEN]);  // (below)
 
-bool start_net(const CoopNetConfig &cfg, const char *name) {
+bool start_net(const CoopNetConfig &cfg, const char *name, bool pc = false) {
     coop_menu_leave();
     coop_net_set_name(name);
-    coop_net_set_pc_mode(g_settings.coop_pc);  // (PC compatibility mode: fixed for this room)
+    coop_net_set_pc_mode(pc);
     coop_net_set_tint(g_settings.coop_tint);
     if (!coop_net_start(&cfg)) {
         const char *why = coop_net_error();
@@ -326,7 +330,6 @@ void do_host(void) {
     cfg.mode = COOP_MODE_HOST;
     cfg.port = port;
     snprintf(cfg.code, sizeof cfg.code, "%s", g_host_code);
-    cfg.open_room = !g_settings.coop_pc && !g_host_code[strspn(g_host_code, " \t")];  // (no password: open - not a random code; a PC room: random)
     snprintf(cfg.name, sizeof cfg.name, "%s", name);
     room_name_now(cfg.room_name);  // (the name in the LAN list)
     g_name_taken = false;
@@ -473,8 +476,8 @@ void create_section(void) {
         int p = atoi(g_port_buf);
         if (p >= 1024 && p <= 65535) g_settings.coop_port = p, settings_save();
     }
-    opt_text("Room password", g_host_code, sizeof g_host_code, "Leave it empty for an open room",
-             "Players need this password to join. Leave it empty and anyone who knows your address can join.",
+    opt_text("Room code", g_host_code, sizeof g_host_code, "Random",
+             "The PC player types this phone's address and this code. Leave it empty to get a random code.",
              OPT_TEXT_PASSWORD);
     opt_group_end();
     if (!can_host()) ImGui::Dummy(ImVec2(0, 18 * ui::k)), ui::notice("Load your save first, then create the room.");
@@ -590,26 +593,25 @@ void internet_section(bool host) {
 }
 
 // ------------------------------------------------------------------------------------------------------ PC compatibility mode
-// "Play with PC": a PC running Savage Wind Co-op 0.3.0 (coop_net.h: coop_net_set_pc_mode). Two players, joined by IPv4 address and
-// room code: no room list, invite codes or host's world.
+// Join a Savage Wind Co-op 0.3.0 host by IPv4 address and room code.
 void do_join_pc(void) {
     char name[COOP_NAME_LEN];
     if (!clean_name(name)) return say("Type a nickname first.");
     char addr[128], code[64];
     int port = 0;
-    if (!coop_link_parse(g_join, addr, sizeof addr, &port, code, sizeof code) || strchr(addr, ':'))
+    if (!coop_link_parse(g_pc_join, addr, sizeof addr, &port, code, sizeof code) || strchr(addr, ':'))
         return say("Type the PC's IPv4 address, like 192.168.1.20 or 192.168.1.20:47000.");
     if (!port) port = kDefaultPort;
-    if (code[0]) snprintf(g_join_code, sizeof g_join_code, "%s", code);
-    if (!g_join_code[strspn(g_join_code, " 	")]) return say("Type the PC room's code first.");
+    if (code[0]) snprintf(g_pc_join_code, sizeof g_pc_join_code, "%s", code);
+    if (!g_pc_join_code[strspn(g_pc_join_code, " 	")]) return say("Type the PC room's code first.");
     CoopNetConfig cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.mode = COOP_MODE_JOIN;
     snprintf(cfg.peer, sizeof cfg.peer, "%s:%d", addr, port);
-    snprintf(cfg.code, sizeof cfg.code, "%s", g_join_code);
+    snprintf(cfg.code, sizeof cfg.code, "%s", g_pc_join_code);
     snprintf(cfg.name, sizeof cfg.name, "%s", name);
     g_name_taken = false;
-    if (!start_net(cfg, name)) return;
+    if (!start_net(cfg, name, true)) return;
     g_joining = true, g_just_connect = true;  // (a PC has no world to offer)
     g_peer_invite = g_peer_internet = g_want_reply = false;
     g_join_room[0] = 0;
@@ -620,28 +622,16 @@ void do_join_pc(void) {
 
 void pc_section(void) {
     opt_section("Play with a PC");
-    opt_text("PC address", g_join, sizeof g_join, "192.168.1.20:47000",
+    opt_text("PC address", g_pc_join, sizeof g_pc_join, "192.168.1.20:47000",
              "The IP address and port of the PC that hosts, as its Co-op menu shows them.");
-    opt_text("Room code", g_join_code, sizeof g_join_code, "ABCDEFGH",
-             "The room code of the PC host (8 letters). Leave it empty only for an open room.");
+    opt_text("Room code", g_pc_join_code, sizeof g_pc_join_code, "ABCDEFGH",
+             "Type the PC room's code first.");
     opt_group_end();
     ui::actions_begin();
     ui::actions_next("Join PC room", ui::B_PRIMARY, ui::I_ARROW_RIGHT);
     if (ui::button("Join PC room", ui::B_PRIMARY, ui::I_ARROW_RIGHT, true)) do_join_pc();
     ui::actions_end();
-    opt_section("Host a room for a PC");
-    if (opt_text("Port", g_port_buf, sizeof g_port_buf, "47000", "Default 47000. From 1024 to 65535.", OPT_TEXT_NUMBER)) {
-        int p = atoi(g_port_buf);
-        if (p >= 1024 && p <= 65535) g_settings.coop_port = p, settings_save();
-    }
-    opt_text("Room code", g_host_code, sizeof g_host_code, "Random",
-             "The PC player types this phone's address and this code. Leave it empty to get a random code.");
-    opt_group_end();
-    if (!can_host()) ImGui::Dummy(ImVec2(0, 18 * ui::k)), ui::notice("Load your save first, then create the room.");
-    ui::actions_begin();
-    ui::actions_next("Create PC room", ui::B_PRIMARY, ui::I_ARROW_RIGHT);
-    if (ui::button("Create PC room", ui::B_PRIMARY, ui::I_ARROW_RIGHT, true, !can_host())) do_host();
-    ui::actions_end();
+    ui::notice("PCs can join a room hosted on Android with this update. Older Android hosts accept phones only.", false);
 }
 
 // ------------------------------------------------------------------------------------------------------ the host's world
@@ -744,6 +734,63 @@ void session_leave_button(const CoopSessionStatus &st) {
     }
 }
 
+#if defined(__ANDROID__)
+void open_voice_dialog(const char *method) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID show = cls ? env->GetMethodID(cls, method, "()V") : nullptr;
+    if (show) env->CallVoidMethod(activity, show);
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+enum VoiceAction { VOICE_STATE, VOICE_AUTO, VOICE_MIC, VOICE_LISTEN, VOICE_ROOM, VOICE_ROOM_MUTE, VOICE_VOLUME,
+                   VOICE_MODE, VOICE_TOUCH_STATE, VOICE_TOUCH_INPUT };
+int voice_command(VoiceAction action, int player = -1, int value = 0) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
+    if (!env || !activity) return 0;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID command = cls ? env->GetMethodID(cls, "coopVoiceCommand", "(III)I") : nullptr;
+    int result = command ? env->CallIntMethod(activity, command, (jint)action, (jint)player, (jint)value) : 0;
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+    return result;
+}
+
+enum PlayerIcon { PLAYER_MIC, PLAYER_SOUND, PLAYER_REMOVE };
+bool player_button(PlayerIcon icon, const char *label, bool crossed, bool enabled, bool active = false) {
+    ImGui::PushID((int)icon);
+    float k = ui::k;
+    ImGui::BeginDisabled(!enabled);
+    bool clicked = ImGui::Button("##player_action", ImVec2(39 * k, 39 * k));
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", tr(label));
+    ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    ImVec2 c((lo.x + hi.x) / 2, (lo.y + hi.y) / 2);
+    auto point = [c, k](float x, float y) { return ImVec2(c.x + x * k, c.y + y * k); };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImU32 color = !enabled ? IM_COL32(129, 143, 142, 210)
+        : active ? IM_COL32(125, 236, 195, 255) : IM_COL32(230, 214, 169, 255);
+    float w = 1.7f * k;
+    if (icon == PLAYER_REMOVE) {
+        ui::icon(dl, ui::I_CLOSE, c, 16);
+    } else if (icon == PLAYER_MIC) {
+        coop_voice_mic_icon(dl, c, k, color, crossed);
+    } else {
+        const ImVec2 shape[] = {point(-8,-3), point(-5,-3), point(0,-7), point(0,7), point(-5,3), point(-8,3)};
+        dl->AddPolyline(shape, 6, color, ImDrawFlags_Closed, w);
+        dl->PathArcTo(point(1, 0), 5 * k, -0.9f, 0.9f, 8);
+        dl->PathStroke(color, 0, w);
+    }
+    if (crossed && icon != PLAYER_MIC) dl->AddLine(point(-8, 8), point(8, -8), color, 2 * k);
+    ImGui::PopID();
+    return clicked;
+}
+#endif
+
 void room_section(void) {
     CoopSessionStatus ses;
     coop_session_status(&ses);
@@ -751,10 +798,11 @@ void room_section(void) {
     int n = coop_net_lobby(lobby, COOP_MAX_PLAYERS);
     if (n < 0) n = 0;
     bool host = coop_net_is_host();
-    bool pc = coop_net_pc_mode();  // (a PC room: Savage Wind Co-op 0.3.0 on the other side)
+    bool pc = coop_net_pc_mode();  // the host uses protocol 105
+    bool mixed = coop_net_world_locked_by_pc();
     bool in_world = ses.state == COOP_SES_IN || ses.state == COOP_SES_LEAVING;
     if (in_world) session_banner(ses);
-    else if (!pc && !host && (ses.state != COOP_SES_OFF || (ses.connected && !g_just_connect))) enter_card(ses);
+    else if (!mixed && !host && (ses.state != COOP_SES_OFF || (ses.connected && !g_just_connect))) enter_card(ses);
     opt_section("Room");
     const char *rn = host ? coop_net_room_name() : g_join_room;
     if (rn && *rn) opt_info("Room name", rn);
@@ -768,17 +816,13 @@ void room_section(void) {
         SDL_SetClipboardText(addr);
         ui::toast("Address copied.");
     }
-    if (host && pc) {  // (the PC player types the address and this code)
+    if (host) {
         const char *code = coop_net_room_code();
-        if (opt_action("Room code", code && *code ? code : tr("Open, no password"), "Type this code on the PC to join. Press to copy.") &&
-            code && *code) {
+        if (opt_action("Room code", code && *code ? code : tr("Open, no password"),
+                       "Type this code on the PC to join. Press to copy.") && code && *code) {
             SDL_SetClipboardText(code);
             ui::toast("Code copied.");
         }
-    } else if (host) {
-        const char *code = coop_net_room_code();
-        opt_info("Room password", code && *code ? "Protected" : "Open, no password",
-                 code && *code ? "Players need this password to join." : "Anyone who knows your address can join.");
         const char *ip = strchr(addr, ':');
         bool have = addr[0] && ip;
         if (!have) opt_disable_next();
@@ -794,21 +838,88 @@ void room_section(void) {
         opt_info("Connection", n > 1 ? "Connected" : "Connecting...");
     }
     if (!pc && (host || g_peer_invite || g_peer_internet)) internet_section(host);
+    static int remove_pid;
+    static uint64_t remove_session;
+    static char remove_name[COOP_NAME_LEN];
+    bool confirm_remove = false;
     opt_section("Players");
-    for (int i = 0; i < n; i++) {
-        const CoopLobbyEntry &p = lobby[i];
-        char role[96] = "", ping[24] = "";
-        if (p.ping_ms >= 0 && !p.me) snprintf(ping, sizeof ping, "%d ms", p.ping_ms);
-        snprintf(role, sizeof role, "%s%s%s", p.me ? tr("You") : "", p.me && p.host ? " - " : "",
-                 p.host ? tr("Host") : p.partner ? tr("Partner") : "");
-        ImGui::PushID(i);
-        opt_info(p.name[0] ? p.name : "?", ping, role);
-        ImGui::PopID();
+#if defined(__ANDROID__)
+    int voice_config = voice_command(VOICE_STATE);
+    bool voice_keyed = (voice_config & 4) != 0;
+    if (host && voice_keyed) {
+        bool allow = (voice_config & 2) != 0;
+        if (opt_toggle("Room voice", &allow, true, "Allow players in this room to use voice chat."))
+            voice_command(VOICE_ROOM, -1, allow);
+    } else if (host && (!coop_net_room_code() || !*coop_net_room_code())) {
+        ui::notice("Voice requires a room code.", false);
+    }
+#endif
+    bool grid = ImGui::BeginTable("##coop_players", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg);
+    if (grid) {
+        ImGui::TableSetupColumn("##player_name", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("##player_ping", ImGuiTableColumnFlags_WidthFixed, 78 * ui::k);
+        ImGui::TableSetupColumn("##player_mic", ImGuiTableColumnFlags_WidthFixed, 40 * ui::k);
+        ImGui::TableSetupColumn("##player_sound", ImGuiTableColumnFlags_WidthFixed, 40 * ui::k);
+        ImGui::TableSetupColumn("##player_remove", ImGuiTableColumnFlags_WidthFixed, 40 * ui::k);
+        for (int i = 0; i < n; i++) {
+            const CoopLobbyEntry &p = lobby[i];
+            ImGui::PushID(p.pid);
+            ImGui::TableNextRow(0, 47 * ui::k);
+            ImGui::TableSetColumnIndex(0);
+            const char *name = p.name[0] ? p.name : "?";
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(name);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::AlignTextToFramePadding();
+            if (p.ping_ms >= 0 && !p.me) ImGui::Text("%d ms", p.ping_ms);
+            else ImGui::TextUnformatted("—");
+#if defined(__ANDROID__)
+            int voice = p.pid >= 0 ? voice_command(VOICE_STATE, p.pid) : 0;
+            bool mic = (voice & 2) != 0, muted = (voice & 4) != 0, blocked = (voice & 8) != 0;
+            bool ready = (voice & 1) != 0;
+            ImGui::TableSetColumnIndex(2);
+            bool open_mic = (voice_config & 16) != 0;
+            const char *enable_mic = open_mic ? "Open microphone" : "Enable push to talk";
+            const char *mic_label = p.me ? (mic ? "Disable microphone" : enable_mic)
+                                         : (blocked ? "Allow player to speak" : "Mute player for the room");
+            bool mic_control = p.me ? !blocked && (!open_mic || ready || mic) : host && ready;
+            if (player_button(PLAYER_MIC, mic_label, !mic || blocked, voice_keyed && mic_control, (voice & 16) != 0))
+                voice_command(p.me ? VOICE_MIC : VOICE_ROOM_MUTE, p.pid);
+            ImGui::TableSetColumnIndex(3);
+            const char *sound_label = p.me ? (muted ? "Enable voice for me" : "Disable voice for me")
+                                           : (muted ? "Unmute for me" : "Mute for me");
+            if (player_button(PLAYER_SOUND, sound_label, muted, voice_keyed && (p.me || ready)))
+                voice_command(VOICE_LISTEN, p.pid);
+            ImGui::TableSetColumnIndex(4);
+            if (host && !p.me && p.session && player_button(PLAYER_REMOVE, "Remove player", false, true)) {
+                remove_pid = p.pid;
+                remove_session = p.session;
+                snprintf(remove_name, sizeof remove_name, "%s", name);
+                confirm_remove = true;
+            }
+#else
+            ImGui::TableSetColumnIndex(4);
+            if (host && !p.me && p.session && ImGui::Button("X")) {
+                remove_pid = p.pid;
+                remove_session = p.session;
+                snprintf(remove_name, sizeof remove_name, "%s", name);
+                confirm_remove = true;
+            }
+#endif
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
     }
     opt_group_end();
+    if (confirm_remove) ImGui::OpenPopup("##remove_player");
+    char question[160];
+    snprintf(question, sizeof question, tr("Remove %s from the room and disconnect their voice?"), remove_name);
+    if (ui::confirm("##remove_player", "Remove player?", question, "Remove", true) == 1) {
+        if (coop_net_remove_player(remove_pid, remove_session)) ui::toast("Player removed.");
+        else ui::toast("That player has already left.");
+    }
     if (in_world) return session_leave_button(ses);
-    if (pc) ui::notice(host ? "On the PC (Savage Wind Co-op 0.3.0), join with this phone's address and the room code. Two players only."
-                            : "Playing with a PC (Savage Wind Co-op 0.3.0): two players, each in their own world.", false);
+    if (mixed) ui::notice("A PC is in the room. Each player stays in their own world.", false);
     if (pc && !host) {
         int hp = -1, rv = -1;
         coop_net_pc_host_settings(&hp, &rv);
@@ -816,7 +927,7 @@ void room_section(void) {
             ui::notice("The PC host changed enemy life or what happens when a player dies. This phone does not support that, so shared enemies may die sooner and nobody can be revived.", true);
     }
     ui::actions_begin();
-    if (!pc && !host && g_just_connect) {
+    if (!mixed && !host && g_just_connect) {
         ui::actions_next("Enter the host's world", ui::B_SECONDARY);
         if (ui::button("Enter the host's world", ui::B_SECONDARY)) g_just_connect = false;
     }
@@ -844,6 +955,47 @@ void room_section(void) {
 
 }  // namespace
 
+#ifdef __ANDROID__
+int coop_voice_touch_state() { return voice_command(VOICE_TOUCH_STATE); }
+void coop_voice_touch_input(int value) { voice_command(VOICE_TOUCH_INPUT, -1, value); }
+
+void coop_voice_mic_icon(ImDrawList *dl, ImVec2 center, float scale, ImU32 color, bool crossed) {
+    auto point = [center, scale](float x, float y) {
+        return ImVec2(center.x + x * scale, center.y + y * scale);
+    };
+    float stroke = 1.7f * scale;
+    dl->AddRect(point(-3, -8), point(3, 2), color, 3 * scale, 0, stroke);
+    dl->PathArcTo(center, 6 * scale, 0, 3.14159265f, 10);
+    dl->PathStroke(color, 0, stroke);
+    dl->AddLine(point(0, 6), point(0, 9), color, stroke);
+    dl->AddLine(point(-3, 9), point(3, 9), color, stroke);
+    if (crossed) dl->AddLine(point(-8, 8), point(8, -8), color, 2 * scale);
+}
+#endif
+
+void coop_voice_audio_options(void) {
+#if defined(__ANDROID__)
+    int state = voice_command(VOICE_STATE);
+    opt_section("Voice chat");
+    bool enabled = (state & 1) != 0;
+    if (opt_toggle("Voice on when joining", &enabled, false,
+                   "Start listening automatically in co-op rooms. The microphone starts off."))
+        voice_command(VOICE_AUTO, -1, enabled);
+    const char *modes[] = {"Hold to talk", "Open microphone"};
+    int mode = (state & 16) ? 1 : 0;
+    if (opt_choice("Microphone mode", &mode, modes, 2, 0,
+                   "Hold the touch button to speak, or enable the open mic from the player list. The mic starts off in every room."))
+        voice_command(VOICE_MODE, -1, mode);
+    float volume = (float)(state >> 8);
+    if (opt_slider("Voice volume", &volume, 0, 100, 5, 80, "%g%%",
+                   "The volume of other players in co-op."))
+        voice_command(VOICE_VOLUME, -1, (int)volume);
+    if (opt_button("Microphone test", "Hold to record a short sample, then play it on this device.", "Open"))
+        open_voice_dialog("showCoopVoiceTest");
+#endif
+}
+
+
 void coop_menu_draw(float scale, bool in_game) {
     init_once();
     opt_begin("##coop", scale);
@@ -857,11 +1009,6 @@ void coop_menu_draw(float scale, bool in_game) {
     opt_section("Multiplayer");
     if (opt_toggle("Enable co-op", &g_settings.coop_enabled, false,
                    "Prepares the game for co-op at the next start. Turn it off to play solo as usual."))
-        settings_save();
-    if (coop_net_on()) opt_disable_next();  // (the mode is fixed while a room is open)
-    if (opt_toggle("Play with PC (Savage Wind Co-op 0.3.0)", &g_settings.coop_pc, false,
-                   "Connects to a PC running Savage Wind Co-op 0.3.0: two players, by IP address and room code. No room list, "
-                   "invite codes or host's world. Leave the room to change it."))
         settings_save();
     bool ready = g_settings.coop_enabled && rt_coop_wanted();  // (the overlay was built at this boot)
     if (g_settings.coop_enabled && !rt_coop_wanted() && in_game) {
@@ -893,6 +1040,7 @@ void coop_menu_draw(float scale, bool in_game) {
     opt_group_end();
 
     bool on = coop_net_on();
+    if (!on && coop_net_was_removed()) { g_joining = false; say("The host removed you from the room."); }
     if (g_joining && !on && !coop_session_active()) {  // a guest's network stopped: refused (the nickname) or the start failed
         g_joining = false;
         if (coop_net_name_taken()) g_name_taken = true;
@@ -927,13 +1075,13 @@ void coop_menu_draw(float scale, bool in_game) {
         ui::notice("Create or join a room from this page once the game is running. Your nickname and colour can be set now.");
     } else if (!ready) {
         coop_menu_leave();
-    } else if (g_settings.coop_pc) {  // (a PC: its address and room code; no LAN list, invite codes or host's world)
-        coop_menu_leave();
-        pc_section();
     } else {
         rooms_section();
         join_section();
         create_section();
+        ImGui::PushID("pc_join");
+        pc_section();
+        ImGui::PopID();
     }
     opt_end();
 }

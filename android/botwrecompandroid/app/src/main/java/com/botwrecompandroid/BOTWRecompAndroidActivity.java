@@ -146,6 +146,8 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
         gameLoadingView = panel;
         addContentView(panel, new android.view.ViewGroup.LayoutParams(-1, -1));
     }
+    private CoopVoiceTest coopVoiceTest;
+    private CoopVoiceRoom coopVoiceRoom;
 
     @Override
     protected String[] getLibraries() {
@@ -217,6 +219,8 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
         // for the windowed style, and keeps the bars hidden once its full screen mode is on
         setWindowStyle(true);
         watchMap = new WatchMapServer(this);
+        coopVoiceTest = new CoopVoiceTest(this);
+        coopVoiceRoom = new CoopVoiceRoom(this);
         if (getIntent() != null && WatchMapServer.ACTION.equals(getIntent().getAction()))
             stats.post(() -> watchMap.showSettings());
     }
@@ -232,13 +236,56 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
         super.onResume();
         stats.post(report);
         if (watchMap != null) watchMap.resume();
+        if (coopVoiceRoom != null) coopVoiceRoom.foreground(true);
+        if (gameOn) GameKeepAlive.ensure(this);  // (refused from the background earlier: asked again while the screen shows)
     }
 
     @Override
     protected void onPause() {
         stats.removeCallbacks(report);
+        if (coopVoiceTest != null) coopVoiceTest.close();
+        if (coopVoiceRoom != null) coopVoiceRoom.foreground(false);
         if (watchMap != null) watchMap.pause();
         super.onPause();
+    }
+
+    public int coopVoiceCommand(int action, int player, int value) {
+        return coopVoiceRoom == null ? 0 : coopVoiceRoom.command(action, player, value);
+    }
+
+    @Override
+    protected void onDestroy() {
+        gameOn = false;
+        GameKeepAlive.stop(this);
+        if (coopVoiceRoom != null) coopVoiceRoom.close();
+        if (coopVoiceTest != null) coopVoiceTest.close();
+        super.onDestroy();
+    }
+
+    public void showCoopVoiceTest() {
+        runOnUiThread(() -> {
+            if (coopVoiceTest != null && hasWindowFocus()) coopVoiceTest.show();
+        });
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && coopVoiceTest != null) coopVoiceTest.interrupt();
+        if (coopVoiceRoom != null) coopVoiceRoom.windowFocus(hasFocus);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (requestCode == CoopVoiceTest.MICROPHONE_REQUEST) {
+            if (coopVoiceTest != null) coopVoiceTest.permissionResult();
+            return;
+        }
+        if (requestCode == CoopVoiceRoom.MICROPHONE_REQUEST) {
+            if (coopVoiceRoom != null) coopVoiceRoom.permissionResult();
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, results);
     }
 
     // Battery temperature, charge and power draw, and Android's thermal state (runtime/platform/android.c).
@@ -317,6 +364,18 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
     }
 
     public static void buildServiceStop() { BuildService.stop(self); }
+
+    // ---- the game running (runtime/platform/android.c plat_game_running, from main(): true after Play, false back on
+    // the start screen): the keep-alive foreground service (GameKeepAlive) follows. Any thread.
+    private static volatile boolean gameOn;
+
+    public static void gameRunning(boolean on) {
+        gameOn = on;
+        BOTWRecompAndroidActivity a = self;
+        if (a == null) return;
+        if (on) GameKeepAlive.ensure(a);
+        else GameKeepAlive.stop(a);
+    }
 
     public static void buildServiceProgress(int percent) { BuildService.progress(self, percent); }
 
