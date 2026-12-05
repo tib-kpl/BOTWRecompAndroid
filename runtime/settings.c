@@ -304,7 +304,7 @@ void settings_load(void) {
         if (sscanf(line, " %63[^= ] = %127[^\r\n]", key, val) < 1) continue; val[strcspn(val, "\r\n")] = 0;
 #endif
         if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
-        else if (!strcmp(key, "center_world_map")) g_settings.center_world_map = atoi(val) != 0;
+        else if (!strcmp(key, "center_world_map")) g_settings.center_world_map = atoi(val) != 0, LOG("[settings] center_world_map = '%s' read\n", val);
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "music_volume")) g_settings.music_volume = atoi(val);
@@ -426,6 +426,7 @@ void settings_load(void) {
         else if (!strcmp(key, "mods_off")) snprintf(g_settings.mods_off, sizeof g_settings.mods_off, "%s", val);
         else if (!strcmp(key, "coop_enabled")) g_settings.coop_enabled = atoi(val) != 0;
         else if (!strcmp(key, "coop_pc")) g_settings.coop_pc = atoi(val) != 0;
+        else if (!strcmp(key, "coop_map_off")) g_settings.coop_map_off = atoi(val) != 0;
         else if (!strcmp(key, "coop_tint")) g_settings.coop_tint = atoi(val) >= 0 && atoi(val) < 8 ? atoi(val) : 0;
         else if (!strcmp(key, "coop_port")) g_settings.coop_port = atoi(val) >= 1 && atoi(val) <= 65535 ? atoi(val) : 47000;
         else if (!strcmp(key, "coop_name")) snprintf(g_settings.coop_name, sizeof g_settings.coop_name, "%s", val);
@@ -444,6 +445,7 @@ void settings_load(void) {
     if (g_settings.volume > 2) g_settings.volume = 2;
     g_settings.music_volume = g_settings.music_volume < 0 ? 0 : g_settings.music_volume > 100 ? 100 : g_settings.music_volume;
     g_settings.effects_volume = g_settings.effects_volume < 0 ? 0 : g_settings.effects_volume > 100 ? 100 : g_settings.effects_volume;
+    LOG("[settings] center_world_map %d after loading (aspect %d)\n", g_settings.center_world_map, g_settings.aspect);
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -538,6 +540,7 @@ static void settings_save_locked(void) {
     fprintf(f, "coop_enabled = %d\ncoop_pc = %d\ncoop_tint = %d\ncoop_port = %d\ncoop_name = %s\ncoop_room = %s\ncoop_addr = %s\n",
             g_settings.coop_enabled, g_settings.coop_pc, g_settings.coop_tint, g_settings.coop_port, g_settings.coop_name, g_settings.coop_room,
             g_settings.coop_addr);
+    fprintf(f, "coop_map_off = %d\n", g_settings.coop_map_off);
     fprintf(f, "mods_code = %s\n", g_settings.mods_code);
     bind_settings_save(f);
     fclose(f);

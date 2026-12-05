@@ -74,6 +74,7 @@ static void push(const QEvent &e) {
 }
 
 bool menu_is_open(void) { return g_open.load(); }
+bool menu_text_field_active(void) { return g_text_busy.load(); }
 #ifdef __ANDROID__
 extern "C" bool touch_controls_visible(void);  // ui/touch_controls.mm
 extern "C" void touch_controls_draw(ImVec2 display, ImFont *font);
@@ -214,7 +215,17 @@ bool menu_handle_event(const SDL_Event *e) {
     }
     case SDL_EVENT_TEXT_INPUT:
         if (!capturing()) return false;
-        { QEvent q = {}; q.kind = QEvent::TEXT; strlcpy(q.text, e->text.text, sizeof q.text); push(q); }
+        // SDL3 hands a paste over in one event, however long (an invite is ~90 letters): queue it in pieces that fit
+        // q.text, each ending on a whole UTF-8 character, so none of it is cut off
+        for (const char *s = e->text.text ? e->text.text : ""; *s;) {
+            size_t n = strnlen(s, sizeof(QEvent::text) - 1);
+            if (s[n]) while (n > 1 && ((unsigned char)s[n] & 0xc0) == 0x80) n--;  // (s[n] continues a character)
+            QEvent q = {};
+            q.kind = QEvent::TEXT;
+            memcpy(q.text, s, n), q.text[n] = 0;
+            push(q);
+            s += n;
+        }
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
@@ -582,7 +593,7 @@ static void tab_display(void) {
                "with bars.");
     if (g_settings.aspect == ASPECT_UNLOCKED)
         opt_toggle("Center world map at 16:9", &g_settings.center_world_map, false,
-                   "On narrow landscape screens, show the map with its original proportions and bars above and below.");
+                   "Show the map with its original 16:9 proportions: bars at the sides on wide screens, above and below on narrow ones.");
 #ifndef __ANDROID__  // (Android: always the whole screen)
     bool fs = g_settings.fullscreen;
     if (opt_toggle("Fullscreen", &fs, false, "Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.")) {
