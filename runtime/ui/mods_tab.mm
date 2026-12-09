@@ -1,7 +1,8 @@
 // The menu's Mods page (Android; LASRecompAndroid's): the game mods in mods/ (runtime/mods.c), each on or off, its own
 // note (its .txt: the authors, the credits) as the description, and Import a mod folder
 // (BOTWRecompAndroidActivity.importMod: the Android folder picker; the folder is copied into this game version's
-// mods/). On or off applies when the game starts again.
+// mods/), or Import a .bnp file (a BCML mod: BOTWRecompAndroidActivity.importBnp unpacks it with runtime/bnp.c; its
+// changes are merged with the game's files at the game's start, runtime/mods.c). On or off applies when the game starts again.
 #ifdef __ANDROID__
 #include <SDL3/SDL.h>
 #include <jni.h>
@@ -35,13 +36,26 @@ extern "C" JNIEXPORT void JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidAc
     if (text) env->ReleaseStringUTFChars(message, text);
 }
 
-static void import_mod(void) {
+// The activity's .bnp import (its thread): the file at bnp unpacked into dir (runtime/bnp.h). "" done, else why not.
+extern "C" JNIEXPORT jstring JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeBnpUnpack(JNIEnv *env, jclass,
+                                                                                                       jstring bnp, jstring dir) {
+    const char *b = env->GetStringUTFChars(bnp, NULL), *d = env->GetStringUTFChars(dir, NULL);
+    char why[400] = "";
+    if (b && d && !bnp_unpack(b, d, why, sizeof why) && !why[0]) snprintf(why, sizeof why, "The .bnp could not be unpacked.");
+    if (b) env->ReleaseStringUTFChars(bnp, b);
+    if (d) env->ReleaseStringUTFChars(dir, d);
+    return env->NewStringUTF(why);
+}
+
+static void import_mod(bool bnp) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     jobject act = (jobject)SDL_GetAndroidActivity();
     if (!env || !act) return;
     jclass c = env->GetObjectClass(act);
-    // (Game Files > Game files: Use them in place - the mod read where it is too, mods/<name>.link: runtime/mods.c)
-    jmethodID m = env->GetStaticMethodID(c, g_settings.files_in_place ? "importModInPlace" : "importMod", "(Ljava/lang/String;)V");
+    // (Game Files > Game files: Use them in place - the mod read where it is too, mods/<name>.link: runtime/mods.c;
+    // a .bnp is always unpacked into the app)
+    jmethodID m = env->GetStaticMethodID(c, bnp ? "importBnp" : g_settings.files_in_place ? "importModInPlace" : "importMod",
+                                         "(Ljava/lang/String;)V");
     bool called = false;
     if (m) {
         char dir[1200];  // (this game version's data folder: each version reads its own mods)
@@ -56,7 +70,7 @@ static void import_mod(void) {
     env->DeleteLocalRef(act);
     pthread_mutex_lock(&g_lock);
     g_busy = called;
-    g_msg = called ? "" : "0|Could not open the folder picker.";
+    g_msg = called ? "" : bnp ? "0|Could not open the file picker." : "0|Could not open the folder picker.";
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -72,7 +86,8 @@ extern "C" void mods_tab_draw(float scale) {
                            tr("Mods replace the game's files: each is a folder with a romfs folder inside, laid out as for "
                               "Yuzu, Eden or Ryujinx (made for this game version). Turning one on or off applies when the "
                               "game starts again: Quit -> Return to start, then Play. Only files the game has are "
-                              "replaced."), w, 1.5f);
+                              "replaced. Where two mods have the same file, the one higher in the list wins: use Up and "
+                              "Down to change the order. New mods go to the bottom."), w, 1.5f);
         ImGui::Dummy(ImVec2(w, h + 20 * ui::k));
     }
     static ModInfo mods[MODS_MAX];
@@ -106,6 +121,22 @@ extern "C" void mods_tab_draw(float scale) {
             mods[i].on = on;
             settings_save();
         }
+        if (n > 1) {  // its place in the order (the top wins where two mods have the same file), under its row
+            int dir = 0;
+            ImGui::PushID(i);
+            opt_indent(1);
+            if (i == 0) opt_disable_next();
+            if (opt_button("Move up", "Higher in the list: it wins over the mods below it.", "Up")) dir = -1;
+            if (i + 1 == n) opt_disable_next();
+            if (opt_button("Move down", "Lower in the list: the mods above it win over it.", "Down")) dir = 1;
+            opt_indent(-1);
+            ImGui::PopID();
+            if (dir && mods_move(mods[i].name, dir)) {
+                settings_save();
+                n = -1;  // (listed again next frame, in the new order)
+                break;
+            }
+        }
         if (mods[i].modules && mods[i].on) {  // (its exefs/subsdkN: off until turned on here - runtime/mods.h, #602)
             char label[160];
             snprintf(label, sizeof label, "%s: %s", mods[i].name, tr("its own code (exefs modules)"));
@@ -122,6 +153,16 @@ extern "C" void mods_tab_draw(float scale) {
         }
     }
     opt_group_end();
+    for (int i = 0; i < n; i++) {  // files made for the Wii U, left out at the game's start (runtime/mods.h)
+        int wu = mods[i].on ? mods_wiiu_files(mods[i].name) : 0;
+        if (!wu) continue;
+        char line[600];
+        snprintf(line, sizeof line,
+                 tr("%s: %d of its files are made for the Wii U (Cemu) and were left out - they close the game with the "
+                    "Switch's files. Look for the mod's Switch version."), mods[i].name, wu);
+        ImGui::Dummy(ImVec2(0, 18 * ui::k));
+        ui::notice(line, true);
+    }
     {   // A mod made for the DLC (its folder for the DLC's title, as Relics of the Past ships) with no DLC set up: the
         // game closes at the title screen (#65 - reproduced on 1.6.0, fine with the DLC)
         bool dlc_mod = false;
@@ -132,13 +173,42 @@ extern "C" void mods_tab_draw(float scale) {
                        "with it, like Relics of the Past, close the game at the title screen without it.");
         }
     }
+    {   // BCML mods (.bnp): their merge at the last start failed (they were left out), or what they change that isn't merged
+        const char *err = mods_bnp_error();
+        if (err[0]) {
+            char line[700];
+            snprintf(line, sizeof line, tr("BCML mods (.bnp) could not be merged with your game files, so they were left "
+                                           "out: %s"), tr(err));
+            ImGui::Dummy(ImVec2(0, 18 * ui::k));
+            ui::notice(line, true);
+        }
+        static char missing[MODS_MAX][300];
+        static char missing_of[MODS_MAX][96];
+        for (int i = 0; i < n; i++) {
+            if (!mods[i].bnp || !mods[i].on) continue;
+            if (strcmp(missing_of[i], mods[i].name)) {  // (read once per mod)
+                char base[1200];
+                missing[i][0] = 0;
+                if (mods_base(mods[i].name, base, sizeof base)) bnp_unsupported(base, missing[i], sizeof missing[i]);
+                snprintf(missing_of[i], sizeof missing_of[i], "%s", mods[i].name);
+            }
+            if (!missing[i][0]) continue;
+            char line[700];
+            snprintf(line, sizeof line, tr("%s: this BCML mod also changes things this app doesn't merge yet (%s), so "
+                                           "parts of it may be missing."), mods[i].name, missing[i]);
+            ImGui::Dummy(ImVec2(0, 18 * ui::k));
+            ui::notice(line, true);
+        }
+    }
     pthread_mutex_lock(&g_lock);
     bool busy = g_busy;
     std::string msg = g_msg;
     pthread_mutex_unlock(&g_lock);
     ui::actions_begin();
     ui::actions_next("Import a mod folder", ui::B_PRIMARY);
-    if (ui::button("Import a mod folder", ui::B_PRIMARY, ui::I_NONE, false, busy)) import_mod();
+    if (ui::button("Import a mod folder", ui::B_PRIMARY, ui::I_NONE, false, busy)) import_mod(false);
+    ui::actions_next("Import a .bnp file (BCML)", ui::B_SECONDARY);
+    if (ui::button("Import a .bnp file (BCML)", ui::B_SECONDARY, ui::I_NONE, false, busy)) import_mod(true);
     ui::actions_end();
     // its explanation, a short help line under the button
     ImGui::Dummy(ImVec2(0, 12 * ui::k));
@@ -147,6 +217,10 @@ extern "C" void mods_tab_draw(float scale) {
                               "ZIP / RAR): it is copied into the app, for the game version running now.");
         float w = ImGui::GetContentRegionAvail().x;
         float h = ui::text(ImGui::GetWindowDrawList(), ui::F_HELP, ImGui::GetCursorScreenPos(), ui::col::text_secondary, help, w, 1.5f);
+        ImGui::Dummy(ImVec2(w, h + 8 * ui::k));
+        help = tr("BCML mods (.bnp files, made for the Switch): pick the .bnp file. Its changes are merged with your game "
+                  "files when the game starts; the first start after importing takes a few seconds more.");
+        h = ui::text(ImGui::GetWindowDrawList(), ui::F_HELP, ImGui::GetCursorScreenPos(), ui::col::text_secondary, help, w, 1.5f);
         ImGui::Dummy(ImVec2(w, h + 18 * ui::k));
     }
     if (busy) ui::notice("Copying the mod...");

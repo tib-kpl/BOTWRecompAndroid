@@ -17,6 +17,7 @@ typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t va
 typedef struct { uint64_t off, info; int64_t addend; } Elf64Rela;
 
 int g_game_version;
+uint8_t g_main_build_id[8];
 
 static size_t lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, size_t dstlen) {
     const uint8_t *s = src, *se = src + srclen;
@@ -68,16 +69,24 @@ static uint64_t gnu_hash_nsyms(uint64_t h) {
 }
 
 // The game's version for main's build id (the NSO header's bytes 0x40-0x47; 0: unknown) - also runtime/gamebuild.c
+static const struct { uint8_t id[8]; int version; } k_builds[] = {
+    {{0x20, 0x94, 0xf1, 0x52, 0x83, 0x66, 0x83, 0xa3}, 100},
+    {{0x8e, 0x99, 0x78, 0xd5, 0x0b, 0xdd, 0x20, 0xb4}, 160},
+    {{0xde, 0x0b, 0x6a, 0xc4, 0xef, 0xc1, 0xdd, 0xa7}, 182},
+    {{0xcd, 0x57, 0xb2, 0x3f, 0xa4, 0xbb, 0xad, 0x65}, 190},  // (the update v1114112: SDK 21.4.1, NVN 55.15)
+};
+
 int game_version_of_build(const uint8_t id[8]) {
-    static const struct { uint8_t id[8]; int version; } builds[] = {
-        {{0x20, 0x94, 0xf1, 0x52, 0x83, 0x66, 0x83, 0xa3}, 100},
-        {{0x8e, 0x99, 0x78, 0xd5, 0x0b, 0xdd, 0x20, 0xb4}, 160},
-        {{0xde, 0x0b, 0x6a, 0xc4, 0xef, 0xc1, 0xdd, 0xa7}, 182},
-        {{0xcd, 0x57, 0xb2, 0x3f, 0xa4, 0xbb, 0xad, 0x65}, 190},  // (the update v1114112: SDK 21.4.1, NVN 55.15)
-    };
-    for (unsigned i = 0; i < sizeof builds / sizeof *builds; i++)
-        if (!memcmp(id, builds[i].id, 8)) return builds[i].version;
+    for (unsigned i = 0; i < sizeof k_builds / sizeof *k_builds; i++)
+        if (!memcmp(id, k_builds[i].id, 8)) return k_builds[i].version;
     return 0;
+}
+
+// The first 8 bytes of a version's main build id (false: not a version of the game)
+bool game_build_id_of_version(int version, uint8_t id[8]) {
+    for (unsigned i = 0; i < sizeof k_builds / sizeof *k_builds; i++)
+        if (k_builds[i].version == version) return memcpy(id, k_builds[i].id, 8), true;
+    return false;
 }
 
 static void load_nso(Module *m, const char *path, uint64_t base) {
@@ -86,6 +95,7 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
     if (!raw || memcmp(raw, "NSO0", 4)) FATAL("cannot load %s\n", path);
     if (base == MAIN_BASE) {  // (the game's version: g_game_version)
         g_game_version = game_version_of_build(raw + 0x40);
+        memcpy(g_main_build_id, raw + 0x40, sizeof g_main_build_id);
         LOG("[loader] main build %02x%02x%02x%02x...: game version %d\n", raw[0x40], raw[0x41], raw[0x42], raw[0x43],
             g_game_version);
     }

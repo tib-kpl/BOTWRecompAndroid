@@ -33,6 +33,7 @@ Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
     .center_world_map = false,
     .fullscreen = false,
+    .color_saturation = 1.0f, .color_contrast = 1.0f, .color_brightness = 1.0f,
     .volume = 1.0f,
     .music_volume = 100,
     .effects_volume = 100,
@@ -77,6 +78,7 @@ Settings g_settings = {
     .depth16 = -1,
     .event_fps_unlock = false,  // (some events count frames: hle/framepace.c in_event)
     .fps_mode = 1,  // (30: the game's own choice dropped the overworld to 20, where the GPU's clocks settled low)
+    .gpu_floor = 0,  // (vulkan/gpu_floor.c: off - the GPU clock dominates the watts)
     .thermal_cap = true,  // (hle/framepace.c: 60 / 45 fps drop to 30 while the phone is too hot)
     .res_mode = 1,  // (1x: the Switch's 900p scene, the HUD at the screen's resolution - Match display drew the scene at
                     // 2560x1440 on the POCO F7 Ultra: 22 fps)
@@ -246,6 +248,9 @@ void settings_reset_defaults(void) {
     g_settings.out_lines = d->out_lines;
     g_settings.antialias = d->antialias;
     g_settings.temporal_aa = d->temporal_aa;
+    g_settings.color_saturation = d->color_saturation;
+    g_settings.color_contrast = d->color_contrast;
+    g_settings.color_brightness = d->color_brightness;
     g_settings.shadows = d->shadows;
     g_settings.volume = d->volume;
     g_settings.music_volume = d->music_volume;
@@ -270,6 +275,7 @@ void settings_reset_defaults(void) {
     g_settings.fps_mode = d->fps_mode;
     g_settings.event_fps_unlock = d->event_fps_unlock;
     g_settings.thermal_cap = d->thermal_cap;
+    g_settings.gpu_floor = d->gpu_floor;
     g_settings.shader_int32 = d->shader_int32;
     g_settings.sync_lag = d->sync_lag;
     g_settings.low_ram = d->low_ram;
@@ -289,7 +295,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) return;
 #ifdef __ANDROID__
-    char line[640];  // (touch_layout: 24 numbers)
+    char line[1200];  // (touch_layout: 24 numbers; mods_order)
 #else
     char line[256];
 #endif
@@ -297,8 +303,8 @@ void settings_load(void) {
     while (fgets(line, sizeof line, f)) {
         char key[64];
 #ifdef __ANDROID__
-        char val[512] = "";  // (a key with nothing after "=": mods_off when every mod is on)
-        if (sscanf(line, " %63[^= ] = %511[^\r\n]", key, val) < 1) continue; val[strcspn(val, "\r\n")] = 0;
+        char val[1024] = "";  // (a key with nothing after "=": mods_off when every mod is on)
+        if (sscanf(line, " %63[^= ] = %1023[^\r\n]", key, val) < 1) continue; val[strcspn(val, "\r\n")] = 0;
 #else
         char val[128] = "";
         if (sscanf(line, " %63[^= ] = %127[^\r\n]", key, val) < 1) continue; val[strcspn(val, "\r\n")] = 0;
@@ -306,6 +312,9 @@ void settings_load(void) {
         if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
         else if (!strcmp(key, "center_world_map")) g_settings.center_world_map = atoi(val) != 0, LOG("[settings] center_world_map = '%s' read\n", val);
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "color_saturation")) g_settings.color_saturation = (float)atof(val);
+        else if (!strcmp(key, "color_contrast")) g_settings.color_contrast = (float)atof(val);
+        else if (!strcmp(key, "color_brightness")) g_settings.color_brightness = (float)atof(val);
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "music_volume")) g_settings.music_volume = atoi(val);
         else if (!strcmp(key, "effects_volume")) g_settings.effects_volume = atoi(val);
@@ -330,6 +339,7 @@ void settings_load(void) {
 #ifdef __ANDROID__
         else if (!strcmp(key, "touch_controls")) g_settings.touch_controls = atoi(val) != 0;
         else if (!strcmp(key, "cutscenes_60")) g_settings.event_fps_unlock = atoi(val) != 0;
+        else if (!strcmp(key, "gpu_floor")) g_settings.gpu_floor = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);
         else if (!strcmp(key, "thermal_cap")) g_settings.thermal_cap = atoi(val) != 0;
         else if (!strcmp(key, "frame_rate")) g_settings.fps_mode = !strcmp(val, "30") ? 1 : !strcmp(val, "60") ? 2 : !strcmp(val, "20") ? 3 : !strcmp(val, "45") ? 4 : 0;
         else if (!strcmp(key, "shader_int32")) g_settings.shader_int32 = atoi(val) != 0;
@@ -359,6 +369,7 @@ void settings_load(void) {
         else if (!strcmp(key, "touch_cam_aim")) g_settings.touch_cam_aim = fminf(fmaxf((float)atof(val), 0.1f), 5);
         else if (!strcmp(key, "touch_cam_sens_y")) g_settings.touch_cam_sens_y = fminf(fmaxf((float)atof(val), 0.1f), 5);
         else if (!strcmp(key, "stick_deadzone")) g_settings.stick_deadzone = fminf(fmaxf((float)atof(val), 0), 0.4f);
+        else if (!strcmp(key, "stick_anti_deadzone")) g_settings.stick_anti_deadzone = fminf(fmaxf((float)atof(val), 0), 0.3f);
         else if (!strcmp(key, "vibration")) g_settings.vibration = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
         else if (!strcmp(key, "vibration_phone")) g_settings.vibration_phone = atoi(val) != 0;
         else if (!strcmp(key, "touch_sticks_hidden")) g_settings.touch_sticks_hidden = atoi(val) != 0;
@@ -432,6 +443,7 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_name")) snprintf(g_settings.coop_name, sizeof g_settings.coop_name, "%s", val);
         else if (!strcmp(key, "coop_room")) snprintf(g_settings.coop_room, sizeof g_settings.coop_room, "%s", val);
         else if (!strcmp(key, "coop_addr")) snprintf(g_settings.coop_addr, sizeof g_settings.coop_addr, "%s", val);
+        else if (!strcmp(key, "mods_order")) snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", val);
         else if (!strcmp(key, "mods_code")) snprintf(g_settings.mods_code, sizeof g_settings.mods_code, "%s", val);
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
@@ -441,6 +453,10 @@ void settings_load(void) {
         g_settings.pad_gyro_axes_rev = g_settings.pad_gyro_axes ? 1 : PAD_GYRO_AXES_REV;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+#define CLAMPF(v, lo, hi) ((v) != (v) ? 1.0f : (v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
+    g_settings.color_saturation = CLAMPF(g_settings.color_saturation, 0.5f, 1.5f);
+    g_settings.color_contrast = CLAMPF(g_settings.color_contrast, 0.8f, 1.3f);
+    g_settings.color_brightness = CLAMPF(g_settings.color_brightness, 0.8f, 1.2f);
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     g_settings.music_volume = g_settings.music_volume < 0 ? 0 : g_settings.music_volume > 100 ? 100 : g_settings.music_volume;
@@ -480,6 +496,7 @@ static void settings_save_locked(void) {
     fprintf(f, "frame_rate = %s\n", g_settings.fps_mode == 1 ? "30" : g_settings.fps_mode == 2 ? "60" : g_settings.fps_mode == 3 ? "20" :
                g_settings.fps_mode == 4 ? "45" : "auto");
     fprintf(f, "thermal_cap = %d\n", g_settings.thermal_cap ? 1 : 0);
+    fprintf(f, "gpu_floor = %d\n", g_settings.gpu_floor);
     fprintf(f, "cutscenes_60 = %d\n", g_settings.event_fps_unlock);
     fprintf(f, "shader_int32 = %d\nsync_lag = %d\nnative_code = %d\nfiles_in_place = %d\n", g_settings.shader_int32,
             g_settings.sync_lag, g_settings.native_code, g_settings.files_in_place);
@@ -505,6 +522,7 @@ static void settings_save_locked(void) {
             g_settings.touch_cam_direct, g_settings.touch_cam_sens, g_settings.touch_cam_sens_y, g_settings.touch_cam_aim);
     fprintf(f, "touch_minimap_top = %d\n", g_settings.touch_minimap_top ? 1 : 0);
     fprintf(f, "stick_deadzone = %.2f\n", g_settings.stick_deadzone);
+    fprintf(f, "stick_anti_deadzone = %.2f\n", g_settings.stick_anti_deadzone);
     fprintf(f, "vibration = %d\nvibration_phone = %d\n", g_settings.vibration, g_settings.vibration_phone ? 1 : 0);
     fprintf(f, "touch_scale = %.2f\ntouch_opacity = %.2f\ntouch_layout = ", g_settings.touch_scale, g_settings.touch_opacity);
     for (int i = 0; i < TOUCH_NCTL; i++)
@@ -523,6 +541,7 @@ static void settings_save_locked(void) {
                                    g_settings.upscaler == UPSCALE_SGSR1 ? "sgsr1" : "bilinear");
     if (g_settings.out_lines > 0) fprintf(f, "output = %d\n", g_settings.out_lines);
     else fprintf(f, "output = %s\n", g_settings.out_lines == OUT_AUTO ? "auto" : "screen");
+    fprintf(f, "color_saturation = %.2f\ncolor_contrast = %.2f\ncolor_brightness = %.2f\n", g_settings.color_saturation, g_settings.color_contrast, g_settings.color_brightness);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : g_settings.antialias == AA_FXAA ? "fxaa" : "off");
     fprintf(f, "temporal_aa = %d\n", g_settings.temporal_aa);
     fprintf(f, "shadows = %d\n", g_settings.shadows ? 1 : 0);
@@ -542,6 +561,7 @@ static void settings_save_locked(void) {
             g_settings.coop_addr);
     fprintf(f, "coop_map_off = %d\n", g_settings.coop_map_off);
     fprintf(f, "mods_code = %s\n", g_settings.mods_code);
+    fprintf(f, "mods_order = %s\n", g_settings.mods_order);
     bind_settings_save(f);
     fclose(f);
 }

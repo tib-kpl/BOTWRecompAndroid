@@ -37,6 +37,7 @@ typedef struct {
                          // screens, Android's default) - nvn/output_scale.c
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     bool temporal_aa;    // Vulkan: optional conservative temporal stabilization (no engine motion vectors)
+    float color_saturation, color_contrast, color_brightness;  // Video > Color: a last post pass (1 / 1 / 1: off)
     bool shadows;        // the game's shadows drawn (off: their draws skipped - a flatter picture, a little less GPU
                          // work; vulkan/exec.c)
     float volume;        // master volume, 1 = 100%
@@ -60,6 +61,7 @@ typedef struct {
     bool event_fps_unlock;  // in-game cutscenes and talks at the chosen frame rate, not 30 (hle/framepace.c)
     int fps_mode;         // 0: the game's own choice (30 / 60, the frame pacer), 1: 30 fps, 2: 60 fps, 3: 20 fps, 4: 45 fps
                           // (what runs: fps_mode_now - 30 while the phone overheats, thermal_cap)
+    int gpu_floor;        // Android, Turnip on an Adreno: the GPU clock floor held through KGSL (vulkan/gpu_floor.c): 0 off, 1 on, 2 auto (only while frames miss their deadline)
     bool thermal_cap;     // Android: 60 (or 40 / 45) fps drop to 30 while Android says the phone is too hot (hle/framepace.c)
     bool shader_int32;    // shader address math in 32-bit words even where the driver offers 64-bit (vulkan/exec.c)
     bool native_code;     // Android: the game's own code on the CPU, no build of it (runtime/native.c); off by default
@@ -116,6 +118,8 @@ typedef struct {
     float touch_cam_sens, touch_cam_sens_y, touch_cam_aim;
     float stick_deadzone;  // a controller's sticks: a round dead zone (share of the travel, 0-0.4), rescaled past it
                            // (hle/input.c): worn sticks that drift. 0: the game's own only
+    float stick_anti_deadzone;  // 0-0.3: past the dead zone a stick reads at least this much (hle/input.c), for games that
+                                // ignore small stick movements; 0: off
     int vibration;         // a controller's rumble from the game's vibration (hle/input.c), % (0: off; 100 by default)
     bool vibration_phone;  // the phone's own motor where no controller has one (hle/input.c; off by default)
 #endif
@@ -134,6 +138,7 @@ typedef struct {
     char coop_name[24];
     char coop_room[24];
     char coop_addr[128];
+    char mods_order[1024];  // game mods' order, the top one first (runtime/mods.c: folder names, separated by '|'); it wins ties
     char mods_code[512];  // game mods whose own modules (exefs/subsdkN) are loaded (runtime/mods.c; the same way)
 } Settings;
 
