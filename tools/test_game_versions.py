@@ -19,8 +19,9 @@ void SDL_SetWindowIcon(SDL_Window *, SDL_Surface *);
 void SDL_DestroySurface(SDL_Surface *);
 ''')
     loader = (root / 'runtime/loader.c').read_text()
-    start = loader.index('int game_version_of_build(')
-    identify = loader[start:loader.index('\n}\n', start) + 3]
+    start = loader.index('static const struct { uint8_t id[8]; int version; } k_builds[]')  # the table, then its lookups
+    end = loader.index('\n}\n', loader.index('bool game_build_id_of_version(', start)) + 3
+    identify = loader[start:end]
     (out / 'test.c').write_text('''
 #include <assert.h>
 #include <stdio.h>
