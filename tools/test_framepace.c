@@ -16,6 +16,8 @@ int vk_between_fps(void) { return between_fps; }
 double vk_frame_work_ms(void) { return -1; }  // (no measured frame work: the interval escape stays off)
 uint64_t plat_now_ns(void) { return now; }
 void plat_gpu_clock_mhz(int *now_mhz, int *cap_mhz) { *now_mhz = 0; *cap_mhz = 0; }
+float plat_max_refresh_hz(void) { return 60; }  // (a 60 Hz screen: 120 fps is not offered)
+uint64_t renderer_present_count(void) { return 0; }
 uint64_t kernel_heap_size(void) { return 0x1000000; }  // (the guest buffer below is 0x2000000 bytes)
 bool native_on(void) { return true; }                  // (so the co-op frame hook is never reached)
 Cpu *kernel_current_cpu(void) { return NULL; }
