@@ -174,6 +174,9 @@ uint32_t *vk_glsl_to_spirv_ex(const char *src, int stage, const char *name, size
 #endif
     shaderc_compile_options_set_optimization_level(o, optimized && !precise ? shaderc_optimization_level_performance
                                                                                   : shaderc_optimization_level_zero);
+#ifdef __ANDROID__
+    uint64_t fpcr = vk_fp_host("shaderc");  // (FPCR 0: device.c vk_fp_host)
+#endif
     char *qualified = precise ? precise_vertex_source(src) : NULL;
     const char *input = qualified ? qualified : src;
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, input, strlen(input), kind_of(stage), name, "main", o);
@@ -199,6 +202,9 @@ uint32_t *vk_glsl_to_spirv_ex(const char *src, int stage, const char *name, size
             LOG("[shader-precise] %s: %s\n", name, used ? "protected optimization" : "baseline fallback");
     }
     free(qualified);
+#ifdef __ANDROID__
+    vk_fp_put(fpcr);
+#endif
     shaderc_compile_options_release(o);
     if (!r) { LOG("[shader] %s: compiler returned no result\n", name); return NULL; }
     if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
