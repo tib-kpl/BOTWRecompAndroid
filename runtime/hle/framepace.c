@@ -716,8 +716,7 @@ void rt_vfr_update(uint64_t vfr) {
         uint32_t pt = __atomic_exchange_n(&g_phys_ticks, 0, __ATOMIC_RELAXED);
         LOG("[framepace] target %d fps, %.2f ms since the last update (avg %.2f), ratio %.3f, interval %u, owed "
             "%.2f ms%s%s, state %u, title %d, event %d; gui %.3f (game %.3f), solver %.2f (game %.2f), phys %u/%u "
-            "steps
-", framepace_target(), s * 1e3, smooth * 1e3, ratio, iv, (real - given) * 1e3,
+            "steps\n", framepace_target(), s * 1e3, smooth * 1e3, ratio, iv, (real - given) * 1e3,
             paused ? ", paused" : "", g_movie_playing > 0 ? ", movie" : "", *(uint32_t *)(uintptr_t)PAUSE_STATE,
             framepace_on_title(), in_event(), g_gui_given, g_gui_game, g_solver_given, g_solver_game, pt, ps);
     }
