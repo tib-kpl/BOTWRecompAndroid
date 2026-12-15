@@ -30,6 +30,7 @@
 #include "shaders.h"
 #include "shader_meta_cache.h"
 #include "vk.h"
+#include "gp_attachments.h"
 #ifdef __ANDROID__
 #include "bc_astc_policy.h"
 #endif
@@ -1046,12 +1047,31 @@ bool g_gpuprof_frame;
 static VkQueryPool gp_qp;
 static int gp_n;
 #ifdef __ANDROID__
-#define GP_MAX 8192  // (LARECOMP_GPUPROF_DRAWS=1: a mark after every draw too - its shaders, size and GPU time; ~2,700 a 1.8.2 frame)
+#define GP_MAX 8192  // (LARECOMP_GPUPROF_DRAWS=1: a mark before every draw too - its shaders, size and GPU time; ~2,700 a 1.8.2 frame)
 #else
 #define GP_MAX 512
 #endif
 static char gp_label[GP_MAX][112];
 static uint32_t gp_draws[GP_MAX];
+// Allocate only for explicitly profiled frames. Keep the existing timestamp sequence and defer I/O to the report.
+static GpAttachments *gp_atts, *gp_current;
+static GpAttachments *gp_attachment_row(int index) {
+    const char *e = getenv("LARECOMP_GPUPROF_ATTACHMENTS");
+    if (!e || strcmp(e, "1")) return NULL;
+    if (!gp_atts) gp_atts = calloc(GP_MAX, sizeof *gp_atts);
+    return gp_atts ? &gp_atts[index] : NULL;
+}
+static void gp_report_attachments(void) {
+    for (int i = 0; gp_atts && i < gp_n; ++i) {
+        const GpAttachments *p = &gp_atts[i];
+        if (!p->samples) continue;
+        const VkFormat *f = p->formats;
+        LOG("[gp-attachments] mark=%d area=%ux%u samples=%u slots=%u dropped=%x active=%x load=%x clear=%x store=%x "
+            "folded=%u full=%x partial=%x formats=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            i, p->w, p->h, p->samples, p->slots, p->dropped, p->active, p->load, p->clear, p->store,
+            p->folded, p->explicit_full, p->explicit_other, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9]);
+    }
+}
 // LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
 // dump ends with the command list that faulted).
 static char dl_ring[64][128];
@@ -1071,6 +1091,18 @@ void vk_devlost_dump(void) {
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
     for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & 63]);
 }
+#ifdef __ANDROID__
+// Describe the boundary after the existing GPU mark. Adding a timestamp here would change the interval.
+enum GpSplit { GP_FIRST_PART = 1, GP_PASS_CHUNK, GP_LONG_PASS };
+static uint8_t gp_split[GP_MAX];
+static bool gp_log_submits;
+static void gp_report_splits(void) {
+    if (!gp_log_submits) return;
+    static const char *const names[] = {NULL, "first-part", "pass-chunk", "long-pass"};
+    for (int i = 0; i < gp_n; i++)
+        if (gp_split[i]) LOG("[gp-submit] after=%d reason=%s\n", i, names[gp_split[i]]);
+}
+#endif
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     if (!g_gpuprof_frame || gp_n >= GP_MAX - 1) return;
     if (!gp_qp) {
@@ -1084,6 +1116,13 @@ static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     vsnprintf(gp_label[gp_n], sizeof gp_label[0], fmt, ap);
     va_end(ap);
     gp_draws[gp_n] = 0;
+#ifdef __ANDROID__
+    if (!gp_n) {
+        const char *e = getenv("LARECOMP_GPUPROF_SUBMITS");
+        gp_log_submits = e && !strcmp(e, "1");
+    }
+    if (gp_log_submits) gp_split[gp_n] = 0;
+#endif
     gp_n++;
 }
 void vk_gp_note(VkCommandBuffer cb, const char *what) { gp_mark(cb, "%s", what); }  // (device.c: the present's steps)
@@ -1095,13 +1134,19 @@ void vk_gpuprof_report(void) {
     if (vkGetQueryPoolResults(g_vk.dev, gp_qp, 0, (uint32_t)gp_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
         double per = g_vk.props.limits.timestampPeriod / 1e6, total = (t[gp_n - 1] - t[0]) * per;
         LOG("[gpuprof] %d marks, %.2f ms first to last (rows: the work after each mark, until the next)\n", gp_n, total);
+#ifdef __ANDROID__
+        gp_report_splits();
+#endif
         for (int i = 0; i + 1 < gp_n; i++) {
             double ms = (t[i + 1] - t[i]) * per;
             LOG("[gpuprof] %6.3f ms %5.1f%%  %s%s", ms, 100 * ms / (total > 0 ? total : 1), gp_label[i], gp_draws[i] ? "" : "\n");
             if (gp_draws[i]) LOG(", %u draws\n", gp_draws[i]);
         }
         LOG("[gpuprof] (last mark: %s)\n", gp_label[gp_n - 1]);
+        gp_report_attachments();
     }
+    free(gp_atts);
+    gp_atts = gp_current = NULL;
     gp_n = 0;
 }
 
@@ -1215,6 +1260,21 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
 }
 
 void renderer_submit(void) { vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
+#ifdef __ANDROID__
+static void submit_profiled_split(enum GpSplit reason) {
+    if (!g_gpuprof_frame || !gp_log_submits || !gp_n || gp_n >= GP_MAX - 1) {
+        renderer_submit();
+        return;
+    }
+    int mark = gp_n - 1;
+    uint64_t before = submit_seq;
+    renderer_submit();
+    // An empty submit does not advance the sequence. Never tag an ambiguous or truncated interval.
+    if (g_gpuprof_frame && gp_n == mark + 1 && submit_seq == before + 1)
+        gp_split[mark] = (uint8_t)reason;
+}
+#endif
 
 void renderer_flush(void) {
     renderer_submit();
@@ -2731,6 +2791,7 @@ void vk_end_pass(void) { vk_end_pass_at(0); }
 static void vk_end_pass_at(int line) {
     if (!in_pass) return;
     if (prof && line < 4096) prof_end_line[line]++;
+    gp_current = NULL;
     vk_end_rendering(vk_cmd());
     in_pass = false;
     {   extern TexBackend *g_dump_sampled;
@@ -2862,12 +2923,12 @@ static void begin_pass(void) {
                 static int logged;
                 if (!logged++) LOG("[vk] first part: submitted after %u draws (LARECOMP_VK_FIRST_PART=%ld)\n", frame_draws, f);
                 frame_part_done = true;
-                renderer_submit();
+                submit_profiled_split(GP_FIRST_PART);
                 ch = 0;
             }
         }
         if (ch > 0 && vk_async_on() && last_submit_ns && SDL_GetTicksNS() - last_submit_ns > (uint64_t)ch * 1000 && !no_chunks_now())
-            renderer_submit();
+            submit_profiled_split(GP_PASS_CHUNK);
     }
 #endif
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
@@ -2885,10 +2946,13 @@ static void begin_pass(void) {
         dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
                 (void *)st.rt.depth);
     }
+    GpAttachments *row = NULL;
     if (g_gpuprof_frame) {
+        int index = gp_n;
         NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
         gp_mark(cb, "pass: %d color %ux%u fmt %#x, depth %s", st.rt.ncolor, t0 ? t0->width : 0, t0 ? t0->height : 0,
                 t0 ? t0->format : 0, st.rt.depth ? "yes" : "no");
+        if (gp_n == index + 1) row = gp_attachment_row(index);
     }
     {   // one scale for the pass: attachments the size of a scaled one are scaled too (BOTW's G-buffer mixes
         // targets the scaling rule takes and ones it does not; the unscaled ones got only part of the pass)
@@ -3150,6 +3214,8 @@ static void begin_pass(void) {
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
     pass_written = cleared_at_load;
+    gp_current = row;
+    if (row) gp_attachments_begin(row, &ri, pass_color, pass_depth, pass_stencil, pass_samples, pass_dup_null, nlclear);
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
     stat_passes++;
 }
@@ -3418,6 +3484,8 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
         VkClearRect cr = {rect, 0, 1};
         if (n) {
             vkCmdClearAttachments(cb, n, a, 1, &cr);
+            if (gp_current)
+                for (uint32_t i = 0; i < n; ++i) gp_attachments_clear(gp_current, rect, &a[i]);
             pass_written |= written;
         }
         return;
@@ -5729,10 +5797,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             }
             uint64_t pf = renderer_present_count();
             if (lp && pf % lp == 0 && t0 && f[12] == 0 && f[13] == 0 && f[14] == -1.0f && f[1] == 0 && f[2] == 0)
-                LOG("[panes] frame %llu fs %016llx size %#llx %s x %.1f y %.1f sx %.3f sy %.3f proj %.4f %.4f row0 %.3f %.3f %.3f %.3f row1 %.3f %.3f %.3f %.3f w %.3f\n",
+                LOG("[panes] frame %llu fs %016llx size %#llx %s x %.1f y %.1f sx %.3f sy %.3f proj %.4f %.4f row0 %.3f %.3f %.3f %.3f row1 %.3f %.3f %.3f %.3f centre %d a %.4f w %.3f\n",
                     (unsigned long long)pf, (unsigned long long)g_cur_fs_hash, (unsigned long long)size, f[15] == 0 ? "pane" : "text",
                     size >= 0x230 ? f[19] : 0, size >= 0x230 ? f[23] : 0, size >= 0x230 ? f[16] : 0, size >= 0x230 ? f[21] : 0, f[0], f[5],
-                    f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[15]);
+                    f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], widescreen_ui_centred(), f[0] != 0.0f ? fabsf(f[5] / f[0]) : 0.0f, f[15]);
         }
         if (t0 && vk_texture_scale_group(t0) == RS_OUT && f[12] == 0 && f[13] == 0 && f[14] == -1.0f && f[1] == 0 && f[2] == 0 &&
             f[0] > 0) {
@@ -5921,6 +5989,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         if (widescreen_ui_centred() && widescreen_factor() > 1.001f && t0 && vk_texture_scale_group(t0) == RS_OUT &&
             f[12] == 0 && f[13] == 0 && f[14] == -1.0f && f[1] == 0 && f[2] == 0) {
             float g = widescreen_factor();
+            float a = f[0] != 0.0f ? fabsf(f[5] / f[0]) : 0.0f;  // (the layout camera's aspect: a text's is y-flipped)
             extern bool framepace_in_menu(void);
             if (g_debug_frame && size >= 0x230 && f[15] == 0)
                 LOG("[pane] fs %016llx x %.1f y %.1f m %.3f %.3f proj %.3f %.3f wide %d\n", (unsigned long long)g_cur_fs_hash, f[19],
@@ -5941,7 +6010,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 extern void widescreen_scope_seen(void);  // (the scope's frame bars: the view keeps 16:9 with bars)
                 widescreen_scope_seen();
             }
-            if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f * g) < 0.01f && g_wide_backdrop &&
+            if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(a - 16.0f / 9.0f * g) < 0.01f && g_wide_backdrop &&
                 fabsf(f[19]) < 1.0f && (g_cur_fs_hash == 0xd4fa32dabc35066cull || g_cur_fs_hash == 0xc94630386244616eull)) {
                 // (the blurred world: nn::ui2d's textured pane shader, centred; and the pause menu's layer over it that
                 // holds the 3D Link and the menu's darkening, c9463038 - left in the middle 16:9 part, it darkened only
@@ -5949,7 +6018,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 VkSpan c = vk_transient_copy(f, size, 256);  // (the pane's x row, about the layout's middle)
                 for (int i = 16; i < 20; i++) ((float *)c.ptr)[i] *= g;
                 return ubo_span(c, size);
-            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f * g) < 0.01f &&
+            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(a - 16.0f / 9.0f * g) < 0.01f &&
                        full_width_pane(f)) {
                 panefix_log("full-width", f);
                 extern void widescreen_band_seen(void);  // (a screen of its own: the HUD stays put, widescreen_hud_shift)
@@ -5964,7 +6033,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 if (!widescreen_map_centred(g)) for (int i = 16; i < 20; i++) ((float *)c.ptr)[i] *= g;
                 return ubo_span(c, size);
             } else if (widescreen_map_open(g) && !widescreen_map_centred(g) && size >= 0x230 && f[15] == 0 && f[0] > 0 &&
-                       (fabsf(fabsf(f[5] / f[0]) - 16.0f / 9.0f * g) < 0.01f || fabsf(fabsf(f[5] / f[0]) - 16.0f / 9.0f) < 0.01f)) {
+                       (fabsf(a - 16.0f / 9.0f * g) < 0.01f || fabsf(a - 16.0f / 9.0f) < 0.01f)) {
                 // The map (map_open): its terrain is stretched g times across the wide screen (full-width above), so
                 // everything placed on it - markers, names, the frame's pieces - goes g times farther from the middle,
                 // keeping its own shape. In the middle 16:9 part they drifted off their places as the map moved
@@ -5972,7 +6041,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 // 16:9 camera: narrowed to the widened camera's first, as below.)
                 VkSpan c = vk_transient_copy(f, size, 256);
                 float *m = (float *)c.ptr;
-                if (fabsf(fabsf(f[5] / f[0]) - 16.0f / 9.0f) < 0.01f) for (int i = 0; i < 4; i++) m[i] /= g;
+                if (fabsf(a - 16.0f / 9.0f) < 0.01f) for (int i = 0; i < 4; i++) m[i] /= g;
                 // (A piece of a layout-wide window, or of the map's dark frame - four panes about the middle, their
                 // rectangles reaching +-750, past the layout's sides: stretched whole, or they stopped 50 units short
                 // of the screen's edges. A pane past the layout's side - the frame's side pillars, at +-699: moved by
@@ -5984,10 +6053,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             } else if (widescreen_map_open(g) && !widescreen_map_centred(g) && f[15] > 1.0f && f[0] > 0) {  // (the map's texts: their origin, the same)
                 VkSpan c = vk_transient_copy(f, size, 256);
                 float *m = (float *)c.ptr;
-                if (fabsf(fabsf(f[5] / f[0]) - 16.0f / 9.0f) < 0.01f) for (int i = 0; i < 3; i++) m[i] /= g;  // (narrowed, its
-                else m[3] *= g;                                                                                // origin kept)
+                if (fabsf(a - 16.0f / 9.0f) < 0.01f) for (int i = 0; i < 3; i++) m[i] /= g;  // (narrowed, its
+                else m[3] *= g;                                                              // origin kept)
                 return ubo_span(c, size);
-            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && g > 1.001f && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
+            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && g > 1.001f && fabsf(a - 16.0f / 9.0f) < 0.01f) {
                 // A layout drawn through a camera of its own left at 16:9 - the inventory's cursor, the loading
                 // screens - would stretch across the wide image (the cursor g times farther from the middle than the
                 // rest): its projection's x row as the widened camera's, so it lands in the middle 16:9 part like the
@@ -6004,7 +6073,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     widescreen_band_seen();
                 }
                 return ubo_span(c, size);
-            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f * g) < 0.01f) {
+            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(a - 16.0f / 9.0f * g) < 0.01f) {
                 float d = widescreen_hud_shift(f[19], f[23]);
                 if (d != 0) {
                     panefix_log("hud-shift", f);
@@ -6012,9 +6081,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     ((float *)c.ptr)[19] += d;
                     return ubo_span(c, size);
                 }
-            } else if (f[15] > 1.0f && g > 1.001f && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
+            } else if (f[15] > 1.0f && g > 1.001f && f[0] > 0 && fabsf(a - 16.0f / 9.0f) < 0.01f) {
                 // Text through a layout camera left at 16:9 (a loading screen's tip): its x row narrowed like the
-                // panes' projection above, or it sat apart from its box (2026-10-28)
+                // panes' projection above, or it sat apart from its box (2026-10-28). Its projection is y-flipped
+                // (f[5] < 0), so the aspect is taken as fabsf(f[5] / f[0]): signed, 16:9 (-1.7778) never matched and a
+                // loading screen's tip stayed stretched across the wide image, running off it (2026-11-08)
                 VkSpan c = vk_transient_copy(f, size, 256);
                 for (int i = 0; i < 4; i++) ((float *)c.ptr)[i] /= g;
                 return ubo_span(c, size);
@@ -6776,7 +6847,8 @@ static void gcopy_retire(uint64_t done) {
 // and copied into the slot by the GPU at the start of the submission. What a shader stored also goes back to guest
 // memory once its submission is done (the game reads some of it as uniform buffers, vertices, textures), and to the
 // range's last-uploaded copy, so that isn't taken for the CPU's write.
-typedef struct { uint64_t lo, hi; bool store, learned; } GcRange;  // heap offsets, 256-aligned; learned: gres_learn
+typedef struct { uint64_t lo, hi; bool store, learned; uint8_t age; } GcRange;  // heap offsets, 256-aligned; learned:
+                                                                                // gres_learn (age 1: the newest)
 #define GA_SIZE (128ull << 20)  // (the minimum maxStorageBufferRange)
 #define GA_RES (48ull << 20)    // [0, GA_RES): resident slots; the rest: the ring
 #define GA_SEG (8ull << 20)
@@ -7045,7 +7117,22 @@ static GcRange gl_learned[GL_MAX];
 static int gl_n;
 
 static void gres_learn(uint32_t off) {
-    for (int i = 0; i < gl_n; i++) if (gl_learned[i].lo <= off && off < gl_learned[i].hi) return;
+    for (int i = 0; i < gl_n; i++)
+        if (gl_learned[i].lo <= off && off < gl_learned[i].hi) {
+            // (#607: a miss inside a window already learned - one the table had no room for, left out at the oldest
+            // end: the lighting read zeros there for as long as the set of windows stayed the same, a black scene with
+            // only what glows on a Mali-G615 after a shrine. It goes to the newest end, into the next tables.)
+            if (i < gl_n - 1) {
+                GcRange t = gl_learned[i];
+                memmove(gl_learned + i, gl_learned + i + 1, sizeof gl_learned[0] * (size_t)(gl_n - 1 - i));
+                gl_learned[gl_n - 1] = t;
+                static unsigned logs;
+                if (logs++ < 20)
+                    LOG("[vk] global memory: shaders reach heap %x in a learned window left out of their tables - %llx+%llx "
+                        "back to the front\n", off, (unsigned long long)t.lo, (unsigned long long)(t.hi - t.lo));
+            }
+            return;
+        }
     GaRes *in = NULL;
     for (int i = 0; i < ga_nres && !in; i++)
         if (ga_res[i].live && ga_res[i].lo <= off && off < ga_res[i].hi) in = &ga_res[i];
@@ -7171,6 +7258,25 @@ static bool gres_prepare(const GcRange *r, int m, bool store) {
         need[i] = r[i].store ? 1 : gres_need(r[i].lo, r[i].hi);
         after[i] = after[i + 1] + (r[i].learned ? 0 : need[i]);
     }
+    // (#607) The learned ranges that fit, newest first: by address, the low ones always won and a window learned
+    // again high in the heap could stay out of every table.
+    bool take[6 * 16 + GL_MAX];
+    {
+        int room = GMAP_MAX - after[0], want = 0, nl = 0, li[GL_MAX];
+        for (int i = 0; i < m; i++) {
+            take[i] = true;
+            if (r[i].learned && nl < GL_MAX) want += need[i], li[nl++] = i;
+        }
+        if (want > room) {  // (not all of them: sorted by age, at most GL_MAX of them)
+            for (int a = 1; a < nl; a++)
+                for (int b = a; b > 0 && r[li[b]].age < r[li[b - 1]].age; b--) { int t = li[b]; li[b] = li[b - 1], li[b - 1] = t; }
+            for (int k = 0; k < nl; k++) {
+                int i = li[k];
+                take[i] = need[i] <= room;
+                if (take[i]) room -= need[i];
+            }
+        }
+    }
     uint32_t tab[(GMAP_MAX + 1) * 4];
     memset(tab, 0, sizeof tab);
     int n = 0;
@@ -7184,7 +7290,10 @@ static bool gres_prepare(const GcRange *r, int m, bool store) {
     } while (0)
     for (int i = 0; i < m; i++) {
         uint64_t lo = r[i].lo, hi = r[i].hi;
-        if (r[i].learned && n + need[i] + after[i + 1] > GMAP_MAX && AB("glskip") != 0) { stat_gres_fail[4]++; continue; }
+        if (r[i].learned && (!take[i] || n + need[i] + after[i + 1] > GMAP_MAX) && AB("glskip") != 0) {
+            stat_gres_fail[4]++;
+            continue;
+        }
         if (r[i].store) {  // a storing shader's bound ranges: resident from now on
             GaRes *e = gres_get(lo, hi, true);
             if (!e) { stat_gres_fail[0]++; return false; }
@@ -7491,8 +7600,9 @@ static void gcopy_prepare(unsigned stage_mask, bool store) {
     int m = gcopy_ranges(stage_mask, store, r);
     // The learned ranges (reached through pointers - gres_learn): newest first while table slots remain, never
     // expanding a storing range's write-back or collapsing unrelated heap regions into one multi-megabyte span.
-    for (int i = gl_n - 1; i >= 0 && m < GMAP_MAX - 2; i--) {
-        uint64_t lo = gl_learned[i].lo, hi = gl_learned[i].hi;
+    int gi = gl_n - 1;
+    for (; gi >= 0 && m < GMAP_MAX - 2; gi--) {
+        uint64_t lo = gl_learned[gi].lo, hi = gl_learned[gi].hi;
         bool covered = false;
         for (int k = 0; k < m && !covered; k++) {
             if (r[k].lo <= lo && hi <= r[k].hi) { covered = true; break; }
@@ -7505,8 +7615,9 @@ static void gcopy_prepare(unsigned stage_mask, bool store) {
         if (covered) continue;
         int k = m++;
         while (k > 0 && r[k - 1].lo > lo) { r[k] = r[k - 1]; k--; }
-        r[k] = (GcRange){lo, hi, false, true};
+        r[k] = (GcRange){lo, hi, false, true, (uint8_t)(gl_n - gi)};
     }
+    if (gi >= 0) stat_gres_fail[4] += (uint64_t)(gi + 1);  // (the oldest learned ones, no slot left: counted as left out)
     uint64_t total = 0;
     for (int i = 0; i < m; i++) total += (r[i].hi - r[i].lo + 255) & ~255ull;
     {   // LARECOMP_LOG_GCOPY=n: every copy of one frame in n (which stages, storing or not, the ranges) - diagnostics
@@ -9940,6 +10051,21 @@ static void draw_(CmdRec *r, bool indexed) {
     }
 
     if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
+    if (g_gpuprof_frame && gp_n) {
+#ifdef __ANDROID__
+        static int per_draw = -1;
+        if (per_draw < 0) per_draw = getenv("LARECOMP_GPUPROF_DRAWS") != NULL;
+        // Each row spans its mark to the next one. Mark before the draw so its time, count and shader stay together.
+        if (per_draw)
+            gp_mark(cb, "draw vs %llx fs %llx n %u inst %u%s", (unsigned long long)pr->code[0], (unsigned long long)pr->code[1],
+                    use_index ? icount : count, inst, use_index ? " idx" : "");
+#endif
+        if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
+            size_t l = strlen(gp_label[gp_n - 1]);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
+        }
+        gp_draws[gp_n - 1]++;
+    }
     // ---- draw
     if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
@@ -9950,20 +10076,6 @@ static void draw_(CmdRec *r, bool indexed) {
     pass_written |= draw_w;
     stat_draws++;
     cum_draws++;
-    if (g_gpuprof_frame && gp_n) {
-        if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
-            size_t l = strlen(gp_label[gp_n - 1]);
-            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
-        }
-        gp_draws[gp_n - 1]++;
-#ifdef __ANDROID__
-        static int per_draw = -1;
-        if (per_draw < 0) per_draw = getenv("LARECOMP_GPUPROF_DRAWS") != NULL;
-        if (per_draw)
-            gp_mark(cb, "draw vs %llx fs %llx n %u inst %u%s", (unsigned long long)pr->code[0], (unsigned long long)pr->code[1],
-                    use_index ? icount : count, inst, use_index ? " idx" : "");
-#endif
-    }
 }
 
 static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
@@ -11020,7 +11132,7 @@ static void split_long_pass(void) {
         atomic_fetch_add_explicit(&mali_tiles.timed_splits, 1, memory_order_relaxed);
         if (mali_mrt_pass) atomic_fetch_add_explicit(&mali_tiles.mrt_splits, 1, memory_order_relaxed);
     }
-    renderer_submit();
+    submit_profiled_split(GP_LONG_PASS);
 #endif
 }
 

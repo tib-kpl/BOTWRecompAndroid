@@ -7,6 +7,7 @@
 // The scene file:
 //   format = 1
 //   repeats = 3
+//   target_fps = 30     (optional, 30, 60 or 120)
 //   warmup_s = 20       (at least)
 //   calm_s = 20         (and until this long without a shader compile or a draw skipped for one: past the load's burst,
 //                       whose gaps were up to 12 s; later ones come by ones and twos, a minute or more apart...)
@@ -22,6 +23,8 @@
 #include <errno.h>
 #include <dirent.h>
 #include <math.h>
+#include <pthread.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -81,7 +84,7 @@
 #define TIME_TOLERANCE 0.5     // of the time (0..360) before the warm-up: the game took the scene's
 #define CAM_DRIFT 2.0          // degrees, the window's end against the target
 #define TIME_DRIFT 0.01        // of the held time, at the window's end
-#define TARGET_FPS 30
+static int target_fps = 30;
 
 bool g_benchmark;
 
@@ -206,7 +209,7 @@ static void json_passport(FILE *f) {
     json_str(f, "shader_cache_at_start", cache_at_start, ",");
     fprintf(f, "\"cache\":{\"spirv_files\":%d,\"pipeline_bytes\":%ld},", spirv, pipelines);
     json_power(f, "power", &power, ",");
-    fprintf(f, "\"pass\":\"cap30\"},\n");
+    fprintf(f, "\"pass\":\"cap%d\"},\n", target_fps);
 }
 
 static void write_report(const char *status) {
@@ -316,6 +319,10 @@ static bool parse_scenes(const char *path, char *err, size_t nerr) {
         for (size_t e = strlen(val); e && val[e - 1] == ' '; e--) val[e - 1] = 0;
         if (!s) {
             if (!strcmp(key, "format")) format = atoi(val);
+            else if (!strcmp(key, "target_fps")) {
+                if (!strcmp(val, "30") || !strcmp(val, "60") || !strcmp(val, "120")) target_fps = atoi(val);
+                else { snprintf(err, nerr, "line %d: target_fps must be 30, 60 or 120", n); ok = false; }
+            }
             else if (!strcmp(key, "repeats")) repeats = atoi(val);
             else if (!strcmp(key, "warmup_s")) warmup_s = atoi(val);
             else if (!strcmp(key, "calm_s")) calm_s = atoi(val);
@@ -501,7 +508,7 @@ void benchmark_init(void) {
     char buf[4096];
     for (size_t n; in && (n = fread(buf, 1, sizeof buf, in)) > 0;) fwrite(buf, 1, n, o);
     if (in) fclose(in);
-    fprintf(o, "\nframe_rate = 30\ntouch_controls = 0\nshow_fps = 0\naspect_asked = 1\nmenu_tip_seen = 1\n");  // (later lines win)
+    fprintf(o, "\nframe_rate = %d\ntouch_controls = 0\nshow_fps = 0\naspect_asked = 1\nmenu_tip_seen = 1\n", target_fps);  // (later lines win)
     fclose(o);
     setenv("LARECOMP_SETTINGS", settings, 1);
     setenv("LARECOMP_LAUNCHER_AUTOPLAY", "1", 1);
@@ -520,7 +527,24 @@ static float pos0[3];
 static double y_settle;
 static Power power_start;
 
+// Sample the render thread's scheduled CPU time at the two window edges. Its existing per-frame
+// wall time includes blocking and descheduling. Leave the frame pacer and ADPF hints untouched.
+static uint64_t render_cpu_start;
+static uint64_t render_cpu_ns(void) {
+    extern pthread_t g_vk_render_thread;
+    extern bool g_vk_render_started;
+    clockid_t id;
+    struct timespec ts;
+    if (!g_vk_render_started || pthread_getcpuclockid(g_vk_render_thread, &id) || clock_gettime(id, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 static void set_step(const char *step) {
+    if (!strcmp(step, "drain") && render_cpu_start && win_n > 0) {
+        uint64_t stop = render_cpu_ns();
+        if (stop > render_cpu_start)
+            LOG("[benchmark] render thread CPU %llu ns over %d frames\n", (unsigned long long)(stop - render_cpu_start), win_n);
+    }
     cur_step = step;
     write_report("running");
 }
@@ -564,7 +588,7 @@ void benchmark_boot(void) {
         next_or_exit();
     }
     LOG("[benchmark] scene %s, repeat %d: from a scratch copy of %s\n", scenes[cur_scene].name, cur_repeat, source);
-    bench_trace_begin();
+    bench_trace_begin(target_fps);
     previous_long = false;
     cooling_s = 0; cool_poll = 0; thermal_before = thermal_after = -1;
     set_step(thermal_max < 0 ? "title" : "cooling");
@@ -875,6 +899,7 @@ void benchmark_input(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t
             skipped_t0 = vk_skipped_total(), compiles_t0 = vk_compiles_total();
             building_t0 = vk_skipped_building_total();
             if (!strcmp(cache_at_start, "unknown")) cache_at_start = vk_spirv_misses() ? "cold" : "warm";
+            render_cpu_start = render_cpu_ns();
             win_n = 0, win_on = true;
             phase_t = plat_now_ns();
             state = S_WINDOW;
@@ -882,7 +907,15 @@ void benchmark_input(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t
         break;
     }
     case S_WINDOW: {
-        const char *bad = event ? "an event started" : !world ? "left the world" : framepace_target() != TARGET_FPS ? "the frame rate target isn't 30" : NULL;
+        const char *bad = event ? "an event started" : !world ? "left the world" : NULL;
+        char mismatch[96];
+        if (!bad) {
+            int current = framepace_target();
+            if (current != target_fps) {
+                snprintf(mismatch, sizeof mismatch, "expected a %d fps target, got %d", target_fps, current);
+                bad = mismatch;
+            }
+        }
         if (bad) end_scene(NULL, false, "window", bad);
         else if (since >= window_s) { win_on = false; state = S_MEASURED; phase_t = t; set_step("drain"); }
         break;
