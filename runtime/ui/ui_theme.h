@@ -91,8 +91,9 @@ struct SizeOverride {
     float prev;
 };
 // Adds the Karla faces to the atlas of the current ImGui context (before it is built), baked for px_per_dp. False: the
-// fonts are missing (the menus then use the context's default font).
-bool add_fonts(ImFontAtlas *atlas, float px_per_dp);
+// fonts are missing (the menus then use the context's default font). again: the same context's atlas built anew (new
+// letters, #791): its textures (icons, background) stay.
+bool add_fonts(ImFontAtlas *atlas, float px_per_dp, bool again = false);
 ImFont *font(Font f);
 float size(Font f);  // in pixels at ui::k
 // The pixels a logical unit is for a target `target_h` pixels tall (the screen's density times the swapchain's share of
@@ -164,6 +165,13 @@ void modal_body(const char *t);
 // A confirmation: title, body, Cancel on the left, `yes` on the right (danger: the danger look). Returns 1 confirmed,
 // -1 cancelled (Cancel, B, the Android back), 0 neither (or not open).
 int confirm(const char *id, const char *title, const char *body, const char *yes, bool danger = false);
+
+// The project's Discord server (README.md's badge): a pill with the logo and "Discord" at the right of the start
+// screen's and the menu's headers. discord_size: its size for layout; discord_button: drawn at p (its top left), true
+// when tapped (the caller opens DISCORD_INVITE)
+constexpr const char *DISCORD_INVITE = "https://discord.gg/XvfThEkx8S";
+ImVec2 discord_size(float h);
+bool discord_button(ImVec2 p, float h);
 
 // A brief confirmation at the bottom (3.2 s): copied, saved
 void toast(const char *text);
