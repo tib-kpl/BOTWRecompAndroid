@@ -1603,6 +1603,7 @@ static void guest_copy_invalidate(uint64_t lo, uint64_t hi) {
         uint16_t s = gcopy_active[i];
         if (gcopy[s].seq == seq && gcopy[s].addr < hi && lo < gcopy[s].addr + gcopy[s].size) {
             gcopy[s].seq = 0;
+            gcopy[s].listed = 0;  // (off the list: the next copy of this slot must be listed again)
             gcopy_active[i] = gcopy_active[--gcopy_nactive];
         }
     }
