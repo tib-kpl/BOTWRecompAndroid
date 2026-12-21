@@ -16,7 +16,7 @@ EXE = '.exe' if sys.platform == 'win32' else ''
 textures = (ROOT / 'runtime/nvn/vulkan/textures.c').read_text()
 execution = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text()
 texture_helpers = textures[textures.index('static uint8_t *upload_scratch;'):textures.index('uint64_t prof_tex_checks,')]
-arena_helper = execution[execution.index('static uint64_t ga_load_copy('):execution.index('// The table entries a load range takes')]
+arena_helper = execution[execution.index('static uint64_t ga_load_copy('):execution.index('// The plan and its emission look up the same starts')]
 # Upstream handles every failed/disabled placement with this production macro,
 # rather than the fork's former wrapper around try_heap_place(). Exercise that
 # policy without mocking the whole Vulkan allocator.
@@ -52,7 +52,8 @@ typedef enum {
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT
 } VkDescriptorType;
 typedef struct { uint32_t set, binding; VkDescriptorType type; } VkBindingInfo;
 static unsigned char heap[2 << 20];
