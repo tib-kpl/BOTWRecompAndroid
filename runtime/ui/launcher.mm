@@ -35,6 +35,10 @@
 #include "ui_theme.h"
 #include "osk.h"
 #include "pad_navigation.h"
+#ifdef __ANDROID__
+#include "../benchmark.h"
+#include "benchmark_ui.h"
+#endif
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -56,6 +60,9 @@ extern "C" {
 #include "romfs_build.h"
 #include "settings.h"
 #include "input_bind.h"
+#ifdef __ANDROID__
+#include "nvn/vulkan/romfs_precompile.h"
+#endif
 int game_version_of_build(const uint8_t id[8]);  // runtime/loader.c: 100, 160, 182; 0 another one
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
@@ -732,7 +739,7 @@ static bool android_copy_document(const std::string &uri, const std::string &dst
 // (BOTWRecompAndroidActivity pickLogFolder / openLog), where a file manager can open it - Android/data/ is out of its reach
 extern "C" void android_log_file(bool on);
 extern "C" bool vk_adreno_8xx(const char *name);  // (Driver compatibility's Automatic: runtime/nvn/vulkan/device.c)
-extern "C" bool vk_adreno_7xx(const char *name);  // (the present mode's Automatic, #367)
+extern "C" bool vk_fifo_auto(const char *name);  // (the present mode's Automatic, #367)
 extern "C" bool vk_turnip_heap_on(int setting);
 extern "C" bool vk_turnip_heap_ram_off(void);  // (an Adreno 6xx with 8 GB or less: #520)
 extern "C" bool vk_lrz_at_start(void);
@@ -932,6 +939,167 @@ extern "C" JNIEXPORT void JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidAc
     g_save_msg = msg, g_save_failed = result == 3 || result == 4 || result == 7, g_save_busy = false;
     g_save_copies = -1;  // (a copy was made or taken: look again)
     pthread_mutex_unlock(&g_lock);
+}
+
+// Settings export / import (Files > Settings, Controls > Touch layout; runtime/settings.c): the activity reads and
+// writes the picked file, the values are applied here, on the thread that draws the menu - never on the activity's
+extern "C" void touch_layout_replaced(void);  // ui/touch_controls.mm
+static std::string g_cfg_msg;                 // (g_lock) the last one's result, shown where it was asked for
+static std::string g_cfg_in, g_cfg_out;       // (g_lock) the picked file's bytes, not yet applied; the export's text
+static bool g_cfg_failed, g_cfg_busy, g_cfg_have_in;
+static bool g_cfg_layout;                     // (g_lock) asked on the Controls page: the buttons, with no question
+static bool g_cfg_ask;                        // "everything or the buttons?" is up, about g_cfg_file (draw thread only)
+static std::string g_cfg_file;
+static int g_cfg_undo = -1;                   // (draw thread) 1: there is an import to undo, 0: none, -1: look
+
+static void cfg_say(const std::string &msg, bool failed) {
+    pthread_mutex_lock(&g_lock);
+    g_cfg_msg = msg, g_cfg_failed = failed, g_cfg_busy = false;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// an import's or undo's result (settings.h SETTINGS_IO_*)
+static void cfg_result(int r, const char *ok) {
+    static const char *const why[] = {"", "That isn't a settings file of this app.",
+                                      "That file is too big to be a settings file.", "Couldn't read that file.",
+                                      "Couldn't write the settings."};
+    cfg_say(tr(r == SETTINGS_IO_OK ? ok : why[r]), r != SETTINGS_IO_OK);
+}
+
+static void cfg_apply(const std::string &file, bool layout_only) {
+    bind_capture_cancel();
+    int r = settings_import(file.data(), file.size(), layout_only);
+    touch_layout_replaced();
+    g_cfg_undo = -1;
+    cfg_result(r, layout_only ? "Touch layout imported." : "Settings imported.");
+}
+
+// A file picked from this page: the buttons applied at once (the Controls page), else the question asked
+static void cfg_take(bool layout_page) {
+    std::string file;
+    pthread_mutex_lock(&g_lock);
+    bool take = g_cfg_have_in && g_cfg_layout == layout_page;
+    if (take) file.swap(g_cfg_in), g_cfg_have_in = false;
+    pthread_mutex_unlock(&g_lock);
+    if (!take) return;
+    int r = settings_import_check(file.data(), file.size());
+    if (r != SETTINGS_IO_OK) cfg_result(r, "");
+    else if (layout_page) cfg_apply(file, true);
+    else g_cfg_file.swap(file), g_cfg_ask = true, cfg_say("", false);
+}
+
+static void cfg_pick(const char *method, bool layout_page, const std::string &out = "") {
+    pthread_mutex_lock(&g_lock);
+    g_cfg_busy = true, g_cfg_have_in = false, g_cfg_layout = layout_page, g_cfg_msg.clear(), g_cfg_out = out;
+    pthread_mutex_unlock(&g_lock);
+    android_call(method);
+}
+
+static void cfg_export(void) {
+    size_t n = 0;
+    char *text = settings_export_text(&n);
+    if (text) cfg_pick("pickSettingsExport", false, std::string(text, n));
+    else cfg_say(tr("Couldn't write the file."), true);
+    free(text);
+}
+
+static void cfg_rows(void) {  // Files > Settings
+    cfg_take(false);
+    pthread_mutex_lock(&g_lock);
+    std::string msg = g_cfg_layout ? "" : g_cfg_msg;
+    bool failed = g_cfg_failed, busy = g_cfg_busy;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) opt_disable_next();
+    if (opt_button("Export settings", "Saves your settings, button bindings and touch layout as a file where you "
+                   "choose, to keep or share. Co-op names and addresses, mods and driver options are left out.", "Export"))
+        cfg_export();
+    if (busy) opt_disable_next();
+    if (opt_button("Import settings", "Takes a file exported here (or a botwrecompandroid.ini): everything, or only "
+                   "the touch buttons. The settings you have now are kept and can be brought back.", "Import"))
+        cfg_pick("pickSettingsImport", false);
+    if (g_cfg_undo < 0) g_cfg_undo = settings_undo_available();
+    if (g_cfg_undo > 0) {
+        if (busy) opt_disable_next();
+        if (opt_button("Undo the last import", "Brings back the settings from before the last import.", "Undo")) {
+            bind_capture_cancel();
+            int r = settings_undo_import();
+            touch_layout_replaced();
+            g_cfg_undo = -1;
+            cfg_result(r, "Import undone.");
+        }
+    }
+    opt_group_end();
+    if (!msg.empty()) ui::notice(msg.c_str(), failed);
+
+    if (g_cfg_ask && !ImGui::IsPopupOpen("##cfg_import")) ImGui::OpenPopup("##cfg_import");
+    if (!ui::modal_begin("##cfg_import")) return;
+    ui::modal_title("Import settings");
+    ui::modal_body("What should be brought from this file? The settings you have now are kept, so the import can be "
+                   "undone.");
+    int pick = 0;  // -1 cancel, 1 everything, 2 the buttons
+    ui::actions_begin();
+    ui::actions_next("Cancel", ui::B_SECONDARY);
+    if (ui::button("Cancel", ui::B_SECONDARY)) pick = -1;
+    ui::actions_next("Only the touch layout", ui::B_SECONDARY);
+    if (ui::button("Only the touch layout", ui::B_SECONDARY)) pick = 2;
+    ui::actions_next("Everything", ui::B_PRIMARY);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (ui::button("Everything", ui::B_PRIMARY)) pick = 1;
+    ui::actions_end();
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) pick = -1;
+    if (pick) {
+        if (pick > 0) cfg_apply(g_cfg_file, pick == 2);
+        g_cfg_ask = false, g_cfg_file.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ui::modal_end();
+}
+
+extern "C" void settings_io_touch_row(void) {  // Controls > Touch layout (ui/controls_ui.mm)
+    cfg_take(true);
+    pthread_mutex_lock(&g_lock);
+    std::string msg = g_cfg_layout ? g_cfg_msg : "";
+    bool busy = g_cfg_busy;
+    pthread_mutex_unlock(&g_lock);
+    std::string desc = tr("Takes only the touch buttons from a settings file: their places, sizes and opacity. "
+                          "Nothing else changes.");
+    if (!msg.empty()) desc += "\n\n" + msg;
+    if (busy) opt_disable_next();
+    if (opt_button("Import touch layout", desc.c_str(), "Import")) cfg_pick("pickSettingsImport", true);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeSettingsText(
+        JNIEnv *env, jclass) {
+    pthread_mutex_lock(&g_lock);
+    std::string out = g_cfg_out;
+    pthread_mutex_unlock(&g_lock);
+    jbyteArray a = env->NewByteArray((jsize)out.size());
+    if (a) env->SetByteArrayRegion(a, 0, (jsize)out.size(), (const jbyte *)out.data());
+    return a;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeSettingsRead(
+        JNIEnv *env, jclass, jbyteArray data) {
+    std::string in((size_t)env->GetArrayLength(data), '\0');
+    env->GetByteArrayRegion(data, 0, (jsize)in.size(), (jbyte *)&in[0]);
+    pthread_mutex_lock(&g_lock);
+    g_cfg_in.swap(in), g_cfg_have_in = true, g_cfg_busy = false;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// 0 exported (detail: the file's name), 1 cancelled, 2 couldn't read, 3 couldn't write
+extern "C" JNIEXPORT void JNICALL
+Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeSettingsDone(
+        JNIEnv *env, jclass, jint result, jstring detail) {
+    const char *t = env->GetStringUTFChars(detail, NULL);
+    char msg[600] = "";
+    if (result == 0) snprintf(msg, sizeof msg, tr("Settings exported to %s."), t ? t : "");
+    else if (result == 2) snprintf(msg, sizeof msg, "%s", tr("Couldn't read that file."));
+    else if (result == 3) snprintf(msg, sizeof msg, "%s", tr("Couldn't write the file."));
+    if (t) env->ReleaseStringUTFChars(detail, t);
+    cfg_say(msg, result >= 2);
 }
 
 // The game version of the picked main module's first bytes (game_version_of_build: 0 = not one this app runs)
@@ -2040,11 +2208,11 @@ static void prelaunch_tab(float sc) {
                        "Turnip's early depth test, a little faster. Off can fix missing or broken drawing on "
                        "some Adreno GPUs. Automatic: on for Adreno 8xx GPUs, off for the others. Applies when "
                        "BOTWRecompAndroid restarts.");
-        changed |= tri("Wait for the screen (FIFO)", &g_settings.present_fifo, vk_adreno_7xx(vk_gpu_name()),  // (settings.h present_fifo, vulkan/device.c present_mode)
+        changed |= tri("Wait for the screen (FIFO)", &g_settings.present_fifo, vk_fifo_auto(vk_gpu_name()),  // (settings.h present_fifo, vulkan/device.c present_mode)
                        "On: each finished frame waits for the screen to show it. Off: a newer frame replaces "
                        "one still waiting, a little smoother. Turn it on if the picture freezes for seconds "
-                       "while the sound and the game go on. Automatic: on for Adreno 7xx GPUs, off for the "
-                       "others. Applies when the game starts.");
+                       "while the sound and the game go on. Automatic: on for Adreno 7xx and 8xx "
+                       "GPUs, off for the others. Applies when the game starts.");
         {   // 16-bit depth (settings.h depth16, vulkan/textures.c depth16): -1 Automatic, 0 D16, 1 D32, 2 D24
             static const char *const depths[] = {"Automatic", "D16", "D32", "D24"};
             int idx = g_settings.depth16 + 1;
@@ -2195,6 +2363,8 @@ static void prelaunch_tab(float sc) {
         opt_group_end();
         if (!msg.empty()) ui::notice(msg.c_str(), failed);
     }
+    opt_section("Settings");
+    cfg_rows();
     opt_section("DLC");
     {
         pthread_mutex_lock(&g_lock);
@@ -2739,6 +2909,10 @@ static void home_draw(ImVec2 ds, const std::string &status, bool busy, Page *pag
 }
 #endif
 
+#ifdef __ANDROID__
+static bool g_files_ready;
+extern "C" bool launcher_files_ready(void) { return g_files_ready; }  // (ui/benchmark_ui.mm)
+#endif
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -2835,6 +3009,9 @@ extern "C" void launcher_run(const char *root) {
     load_background(dev);
     Page page = status.empty() ? MAIN : SETUP;
     bool play = false;
+#ifdef __ANDROID__
+    if (benchmark_returned() && page == MAIN) page = SETTINGS, g_tab_request_ext = 0;  // (its report, on the Video page)
+#endif
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     if (shot_at) {
@@ -2941,6 +3118,10 @@ extern "C" void launcher_run(const char *root) {
             if (status.empty() && !g_switching_to && !failed) { load_background(dev); if (!dlc_mixed_in(g_root, true)) page = MAIN; }
         }
         was_busy = busy;
+#ifdef __ANDROID__
+        g_files_ready = status.empty() && !busy && !g_switching_to;
+        if (benchmark_pending() && g_files_ready) play = true;  // (Settings > Video > Benchmark)
+#endif
         banner_upload(dev);
 
 #ifdef __APPLE__
@@ -3214,7 +3395,7 @@ extern "C" void launcher_run(const char *root) {
                                                : "Copies the game files BOTWRecompAndroid needs and recompiles the game from them. "
                                                  "This only needs to be done once and may take a while. Your own files aren't changed.");
                 if (!job.empty()) ex_d += "\n\n" + std::string(tr(job.c_str())) + (job_hint.empty() ? "" : ".\n" + std::string(tr(job_hint.c_str())));
-                if (failed && !job_detail.empty()) ex_d += "\n(" + job_detail + ")";
+                if (failed && !job_detail.empty()) ex_d += "\n(" + std::string(tr(job_detail.c_str())) + ")";
 
                 // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
                 static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
@@ -3322,7 +3503,7 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::Dummy(ImVec2(0, 14 * ui::k));
                     std::string line = tr(job_line.c_str());
                     if (failed && !job_hint.empty()) line += "\n" + std::string(tr(job_hint.c_str()));  // (what to do next)
-                    if (failed && !job_detail.empty()) line += "\n(" + job_detail + ")";  // (its cause)
+                    if (failed && !job_detail.empty()) line += "\n(" + std::string(tr(job_detail.c_str())) + ")";  // (its cause: only what the player does about it is translated)
                     ui::notice(line.c_str(), failed);
                 }
                 opt_end();
@@ -3537,6 +3718,108 @@ extern "C" void launcher_run(const char *root) {
     }
     // play: hand the window to the game
     settings_save();
+#ifdef __ANDROID__
+    if (vk_precompile_enabled(false) && vk_precompile_begin(g_root.c_str())) {
+        bool detached = false;
+        while (!detached) {
+            SDL_Event ev;
+            while (SDL_PollEvent(&ev)) {
+                ImGui_ImplSDL3_ProcessEvent(&ev);
+                if (ev.type == SDL_EVENT_QUIT) {
+                    vk_precompile_stop_and_drain();
+                    exit(0);
+                }
+                if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                    (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)) {
+                    vk_precompile_detach_to_background();
+                    detached = true;
+                }
+            }
+            PrecompileProgress pr;
+            vk_precompile_get_progress(&pr);
+            if (pr.done || detached) break;
+            const char *skip_e = getenv("LARECOMP_PRECOMPILE_SKIP_MS");
+            uint32_t skip_ms = (skip_e && *skip_e) ? (uint32_t)strtoul(skip_e, NULL, 10) : 0u;
+            if (skip_ms && pr.elapsed_ms >= skip_ms) {
+                vk_precompile_detach_to_background();
+                detached = true;
+                break;
+            }
+
+            static const float clear_col[4] = {0.04f, 0.05f, 0.06f, 1.0f};
+            if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
+            vk_imgui_backend_init();
+            ImGui_ImplVulkan_NewFrame();
+            ImGui_ImplSDL3_NewFrame();
+            ImGui::NewFrame();
+
+            ImVec2 ds = io.DisplaySize;
+            float s = ds.y / 720.0f;
+            ImGui::GetIO().FontGlobalScale = s * 0.5f;
+            ImDrawList *bg = ImGui::GetBackgroundDrawList();
+            if (g_bg) {
+                float ia = (float)g_bg_w / g_bg_h, wa = ds.x / ds.y;
+                ImVec2 uv0(0, 0), uv1(1, 1);
+                if (wa > ia) { float v = ia / wa; uv0.y = (1 - v) / 2; uv1.y = 1 - uv0.y; }
+                else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
+                bg->AddImage(BG_TEXID, ImVec2(0, 0), ds, uv0, uv1);
+            }
+            bg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(8, 12, 18, 200));
+
+            ImVec2 card(560 * s, 260 * s);
+            ImGui::SetNextWindowPos(ImVec2((ds.x - card.x) * 0.5f, (ds.y - card.y) * 0.5f));
+            ImGui::SetNextWindowSize(card);
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.11f, 0.13f, 0.94f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.84f, 0.78f, 0.58f, 0.45f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * s);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * s, 24 * s));
+            ImGui::Begin("##precompile", NULL,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::PushFont(g_font_menu);
+            ImGui::TextColored(ImVec4(0.95f, 0.88f, 0.64f, 1.0f), "%s", tr("Preparing shaders"));
+            ImGui::PopFont();
+            ImGui::PushFont(g_font_small);
+            const char *stage_lbl = tr("Scanning shader archives...");
+            if (pr.stage == PRECOMPILE_STAGE_CORE_SHADERS) stage_lbl = tr("Compiling core shaders...");
+            else if (pr.stage == PRECOMPILE_STAGE_EFFECT_SHADERS) stage_lbl = tr("Compiling effect shaders...");
+            else if (pr.stage == PRECOMPILE_STAGE_PIPELINES) stage_lbl = tr("Warming graphics pipelines...");
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.76f, 0.84f, 0.80f, 1.0f), "%s", stage_lbl);
+            ImGui::Spacing();
+
+            float frac = 0.0f;
+            if (pr.stage == PRECOMPILE_STAGE_PIPELINES && pr.pipes_total > 0)
+                frac = (float)pr.pipes_done / (float)pr.pipes_total;
+            else if (pr.shaders_total > 0)
+                frac = (float)pr.shaders_done / (float)pr.shaders_total;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.85f, 0.75f, 0.44f, 1.0f));
+            ImGui::ProgressBar(frac, ImVec2(-1.0f, 18 * s), "");
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+            ImGui::Text("%s %u / %u    %s %u / %u",
+                        tr("Shaders:"), pr.shaders_done, pr.shaders_total,
+                        tr("Pipelines:"), pr.pipes_done, pr.pipes_total);
+            ImGui::Spacing();
+            ImGui::Spacing();
+            if (ImGui::Button(tr("Skip / Run in Background"), ImVec2(-1.0f, 44 * s))) {
+                vk_precompile_detach_to_background();
+                detached = true;
+            }
+            ImGui::PopFont();
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(2);
+
+            ImGui::Render();
+            if (vk_rendering_active())
+                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
+            vk_frame_end(NULL);
+            SDL_Delay(16);
+        }
+    }
+#endif
 #ifdef __APPLE__
     ImGui_ImplMetal_Shutdown();
 #else

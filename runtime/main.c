@@ -274,6 +274,15 @@ int main(int argc, char **argv) {
             launcher_run(root);
         }
 #ifdef __ANDROID__
+        else {
+            extern bool vk_precompile_enabled(bool headless);
+            extern void ui_window_init(void);
+            extern void vk_precompile_run_headless(const char *root);
+            if (vk_precompile_enabled(true)) {
+                ui_window_init();
+                vk_precompile_run_headless(root);
+            }
+        }
         // Android's UI thread keeps the loading animation alive while native startup does file IO.
         extern void android_game_loading(bool active);
         android_game_loading(true);
@@ -285,6 +294,7 @@ int main(int argc, char **argv) {
         teardown();
 #ifdef __ANDROID__
         { extern void plat_game_running(bool on); plat_game_running(false); }
+        { extern bool benchmark_over(void); if (benchmark_over()) kind = RT_REBOOT_TITLE; }  // (Video > Benchmark: its report is there)
 #endif
         title = kind == RT_REBOOT_TITLE;
     }

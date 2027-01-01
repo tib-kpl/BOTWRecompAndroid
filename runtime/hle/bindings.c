@@ -77,6 +77,7 @@ const char *bind_pad_label(int host, int fam) {
 
 const char *bind_key_label(int sc) {
     if (sc <= 0 || sc >= SDL_SCANCODE_COUNT) return "(none)";
+    if (sc == SDL_SCANCODE_RETURN) return "Enter";  // (SDL's name for it is "Return"; the keypad's is "Keypad Enter")
     const char *n = SDL_GetScancodeName((SDL_Scancode)sc);
     return n && *n ? n : "(unnamed key)";
 }
@@ -92,6 +93,11 @@ int bind_label_family(void) {
 }
 
 static void result(int kind, int dev, int slot, int other);
+
+void bind_defaults(void) {
+    memcpy(g_bind_pad, k_def_pad, sizeof g_bind_pad);
+    memcpy(g_bind_key, k_def_key, sizeof g_bind_key);
+}
 
 void bind_reset(int dev) {
     if (dev == BIND_DEV_PAD) memcpy(g_bind_pad, k_def_pad, sizeof g_bind_pad);

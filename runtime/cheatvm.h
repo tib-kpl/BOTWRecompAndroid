@@ -8,6 +8,13 @@
 // hold it (this port's host addresses). Alias and ASLR have no meaning here: a cheat that uses them is unusable (not
 // run, the page says why). Every access is checked against the guest's mapped memory first (the module image, the
 // heap, mapped memory; writes: not the module's code); one outside stops that cheat for the frame and is logged once.
+//
+// Cheats that change the game's code (#846: "04000000 00CC7430 D503201F", an instruction of main) run in Native mode only:
+// there the game's own instructions run (runtime/native.c), in Recompiled mode the library built from them does. Their
+// words are gathered while the cheats run and put into the code together at the end of the tick, only where they differ
+// from what is there; the game's instruction comes back when the entry that changed it is turned off, when the file is read
+// again and in a co-op room. A key held only once is enough, as on the Switch: a change stays until the entry is off.
+// Of two entries that change the same instruction the last to write it wins, until it is turned off.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -32,6 +39,9 @@ bool cheatvm_any_on(void);                                  // the VM has someth
 const char *cheatvm_folder(void);                           // where the file goes: <data root>/cheats
 const char *cheatvm_build_id(void);                         // the file's name without ".txt": 16 lower-case hex digits
 const char *cheatvm_file(void);                             // the file that was loaded ("" if none)
+// Which build a cheat file is for, by its name (Atmosphere's are the build id: 16 hex digits, or all 32 / 64 of it): -1
+// this one's, or the name doesn't say; else another's - the game version (160...), 0 when it is none we know
+int cheatvm_other_version(const char *file_name);
 // A file made for another version of the game, moved to this one (runtime/cheatreloc.h): which version ("1.6.0"; "" when
 // the file is this build's own), and how each entry fared: 0 as written, 1 moved (its main addresses found by the code
 // around them), 2 moved, and it also reaches things through pointers - the offsets inside those objects aren't checked
@@ -50,19 +60,32 @@ void cheatvm_relocate(const CheatMove *moves, int n);
 
 // ---- the game's thread
 void cheatvm_frame(void);                                   // one tick of every cheat that is on
+void cheatvm_pause(void);                                   // a frame without them (a co-op room): the game's own code back
 
 // ---- parser and VM on their own (the host test, tools/test_cheatvm.c)
+typedef struct CheatWord { uint64_t addr; uint32_t word; } CheatWord;
 typedef struct CheatHost {
     uint64_t main_base;   // where "main" starts (0: no main region)
     uint64_t heap_base;   // where "heap" starts (0: none)
     uint64_t keys;        // the buttons held (Switch HID bit order)
     void *user;
     bool (*ok)(void *user, uint64_t addr, uint64_t size, bool write);  // [addr, addr+size) may be read / written
+    // The game's code cheats may change, [code_lo, code_hi) (0, 0: none), and what puts n words there at once, in order
+    // (false: it couldn't, nothing changed)
+    uint64_t code_lo, code_hi;
+    bool (*code_write)(void *user, const CheatWord *w, int n);
 } CheatHost;
 void cheatvm_unload(void);
+bool cheatvm_name_build(const char *file_name, char out[17]);  // the build id a file is named after, 16 lower-case digits
 int cheatvm_parse(const char *text, size_t len);            // entries kept (the master code included); replaces the old ones
 bool cheatvm_has_master(void);
 void cheatvm_tick(const CheatHost *h);                      // the master code, then each cheat that is on
+void cheatvm_code_restore(const CheatHost *h);              // the game's own instructions back until the next tick
+int cheatvm_code_words(void);                               // instructions changed now
+void cheatvm_code_forget(void);                             // the code was loaded anew: nothing in it is changed
+// Which entries change main's code, [0, text) of it, by a fixed address; one that can't work there (it jumps out of the
+// code, or holds an instruction that only fits the version it was moved from) becomes unusable
+void cheatvm_mark_code(uint64_t text);
 // Registers after the last run of entry i (public index; -1: the master code): for the test
 uint64_t cheatvm_reg(int i, int r);
 

@@ -1219,6 +1219,7 @@ static void figure_animate(Cpu *c, int f, bool resync) {
 #include "coop_water.inc"
 #include "coop_objects.inc"
 #include "coop_runes.inc"
+#include "coop_bonus.inc"
 #include "coop_share.inc"
 #include "coop_marks.inc"
 #include "coop_horse.inc"
@@ -1487,7 +1488,9 @@ void rt_coop_frame(Cpu *c) {
         for (int i = 0; i < FIGURES; i++) fig[i].pid = -1;
         coop_net_init();  // (SAVAGEWIND_COOP_PORT / _PEER; nothing without them)
     }
-    if (c && !coop_net_on()) cheatvm_frame();  // (cheat files, runtime/cheatvm.c: any game version, solo only; nothing when none is on)
+    if (c) code_matches();  // (looked at before a cheat file changes the code)
+    if (c && coop_net_on()) cheatvm_pause();
+    else if (c) cheatvm_frame();  // (cheat files, runtime/cheatvm.c: any game version, solo only; nothing when none is on)
     bool on = spawn || coop_net_on(), cheats = !coop_net_on() && cheats_any();  // (cheats: coop_cheats.inc, solo only)
     if (!c || (!on && !cheats && !rt_coop_wanted() && !play_state_wanted()) || !code_matches()) return;
     float p[3];

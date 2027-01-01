@@ -36,7 +36,7 @@ O projeto parte do motor do **[LAS Recomp](https://github.com/peiikai/LASRecomp)
 > [!WARNING]
 > **Beta.** Testado principalmente em um celular (POCO F7 Ultra, Adreno 830, driver Mesa Turnip). O desempenho e a
 > compatibilidade variam entre aparelhos; espere bugs, sobretudo em GPUs ainda não testadas fisicamente. Veja as
-> [notas da 0.9.0-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.9.0-beta) e as
+> [notas da 0.9.6-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.9.6-beta) e as
 > [notas de desenvolvimento](docs/BOTW-PORT.md).
 
 ## Plataforma suportada
@@ -213,8 +213,36 @@ Windows, Linux e macOS podem continuar sendo usados como ambientes de desenvolvi
   de memória mais segura (#731), menos janelas de iluminação de fora (#607), e uma compilação travada no driver não
   congela mais o jogo. Co-op com PC no Savage Wind Co-op 0.6.9.1, com rupees e chaves pequenas de baús compartilhadas.
   Nomes de cheats em chinês, japonês, coreano e russo (#791). Atualizar da 0.8.x não recompila o código do jogo.
+- **0.9.1:** a chuva e o clarão da bomba remota também ficam na velocidade normal na Adreno 750 com Turnip (#824, #687).
+  O clarão da abertura do mapa não volta mais em momentos aleatórios (#788). Toque: com o direcional sempre visível, um
+  dedo na metade direita da tela gira a roda de runas. Atualizar da 0.8.x ou da 0.9.0-beta não precisa recompilar o
+  código do jogo.
+- **0.9.2:** corrige um fechamento que veio com a 0.9.0-beta em alguns celulares, principalmente ao abrir o inventário
+  ou a troca de flechas (#831). Atualizar da 0.8.x ou da 0.9.x não precisa recompilar o código do jogo.
+- **0.9.3:** a tela inicial prepara os shaders do jogo antes de você jogar, e eles ocupam menos espaço (#852, #861). O
+  cache de shaders também é salvo depois dos 64 MB: antes, quem jogava por muito tempo compilava os mesmos shaders a
+  cada abertura (#858). Cheats que mudam o código do jogo funcionam no modo Nativo (#846). Na 1.6.0, acabou a sombra
+  em metade da tela ao olhar para baixo em 16:10 (#839). A 20 e 30 fps, o **Clock mínimo da GPU** não gasta mais
+  energia à toa (#860). Menus em indonésio (#843). Nas Adreno, no PanVK e no driver da Arm para Mali até o r32, partes
+  do Link não somem mais quando ele leva um golpe. **No modo Recompilado, o app pede para compilar o código do jogo de
+  novo uma vez**; o modo Nativo não precisa.
+- **0.9.4:** a tela inicial volta a aparecer inteira com **Ampliação para a tela** em **Tela**: os botões ficavam fora
+  da tela (#873). Atualizar da 0.9.3 não compila o código do jogo nem prepara os shaders de novo.
+- **0.9.5:** um **Benchmark** em Vídeo mede o seu celular com as suas configurações e mostra um relatório (#880). As
+  Xclipse rodam mais rápido com o driver RADV e têm sombras do sol suaves (#751, #863, de @brLFC). O co-op funciona com
+  o Savage Wind Co-op 0.6.0 a 0.7.9 no PC, ainda sem teste com um PC de verdade nas 0.7.x (#828, #883). Corrigidos: o
+  giroscópio que parava ao mirar com o arco (#877), a imagem que congelava nas Adreno 8xx (#878) e o minimapa que se
+  mexia ao escolher uma runa (#879). Os shaders são preparados de novo uma vez; o código do jogo não é compilado de novo
+  para quem vem da 0.9.3 ou da 0.9.4.
+- **0.9.6:** dá para exportar as configurações e o layout dos controles de toque para um arquivo e importar de novo, no
+  mesmo celular ou em outro (#888). Os menus estão traduzidos por completo nos outros 12 idiomas, e as letras em russo,
+  japonês, coreano e chinês não ficam mais pequenas demais (#892, italiano quase todo de @sempakf139-eng). A página de
+  Cheats aparece em todas as versões do jogo, e um arquivo de cheats feito para outra versão é recusado (#887). Com as
+  Sombras desligadas, não chove mais dentro dos estábulos e das casas (#893). Atualizar da 0.9.5 não compila o código do
+  jogo nem prepara os shaders de novo.
 - **Problemas conhecidos:** a grama baixa só aparece de perto; reflexos da água podem acompanhar a câmera; o fundo
-  do menu de pausa pode ficar preto no driver padrão da Qualcomm; Link pode piscar no primeiro golpe no modo nativo.
+  do menu de pausa pode ficar preto no driver padrão da Qualcomm; no driver da Arm para Mali mais novo que o r32 e nas
+  Xclipse, partes do Link podem sumir por alguns segundos no primeiro golpe que ele leva.
 
 > [!IMPORTANT]
 > Como o LAS Recomp, este projeto é feito quase todo com IA (Claude, da Anthropic, pelo Claude Code), dirigido,
@@ -253,7 +281,7 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
 - **Leque de runas:** toque no poder para usar a runa; segure para abrir um leque com as suas runas e solte sobre a que
   quiser.
 - **Gestos:**
-  - **Arco e arremessar:** segure e arraste o mesmo dedo para mirar (com o controle por movimento ligado, mova o celular); a sensibilidade fica em Controles.
+  - **Arco e arremessar:** segure e arraste o mesmo dedo para mirar (com o controle por movimento ligado, mova o celular; um deslize rápido do dedo também mira, até ele descansar); a sensibilidade fica em Controles.
     Enquanto segura, um ✕ cancela o tiro ou o arremesso; com o arco puxado, um botão de flechas troca as flechas.
   - **Parry:** deslize o dedo sobre o escudo erguido.
   - **Magnésis e câmera:** com a Magnésis selecionada, uma cruz direcional move o objeto; com a runa da câmera, um
@@ -266,6 +294,9 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
   Sheikah Slate abre a luneta.
 - **Seu próprio layout:** em **Controles**, edite o layout de ação ou o clássico. Arraste os botões, e selecione um
   para aumentá-lo ou diminuí-lo com **−** e **+**.
+- **Guarde ou compartilhe:** **Arquivos > Configurações** exporta suas configurações, o mapeamento dos botões e o layout
+  touch num arquivo, e importa um: tudo, ou só o layout touch. **Controles > Importar layout touch** também funciona
+  durante o jogo.
 
 ![Leque de runas](docs/images/touch-controls-overhaul-runes.jpg)
 
@@ -288,8 +319,8 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
    segure o ícone do app e escolha **Escolher driver** antes de iniciar o jogo.
 
 Ao atualizar de uma versão anterior à 0.6.0-beta, a tela inicial pede para compilar o código do jogo de novo uma vez.
-Ao atualizar para a 0.8.0-beta no modo Recompilado, o app pede para compilar o código do jogo de novo uma vez (novas correções
-da lógica do jogo); atualizar da 0.8.x para a 0.9.0-beta não precisa recompilar. O modo Nativo não precisa. Vindo da 0.6.5-beta, os shaders são
+Ao atualizar para a 0.8.0-beta ou para a 0.9.3-beta no modo Recompilado, o app pede para compilar o código do jogo de novo
+uma vez (novas correções da lógica do jogo). O modo Nativo não precisa. Vindo da 0.6.5-beta, os shaders são
 compilados novamente uma vez (o cache agora é um por driver), então os primeiros minutos podem ter travadinhas. Para relatar um problema, abra uma
 [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com celular, GPU, driver, versão do jogo e um log de
 **Configurações > Arquivos > Salvar um arquivo de log**.
@@ -340,8 +371,8 @@ escolhe quanto em **Configurações > Multijogador > Vida dos inimigos** (Deslig
 mantendo o dano já feito, e só volta a descer quando a sala acaba.
 
 **Com um PC:** até quatro jogadores no mesmo Wi-Fi com a versão 1.9.0 do jogo em todos os aparelhos.
-No PC, use [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) 0.7.1-beta.1 com
-[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop) 0.6.9.1 (da 0.6.0 à 0.6.9 também conectam; a 0.5.8.2 e as anteriores não conectam mais).
+No PC, use [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) 0.7.3-beta.1 com
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop) 0.7.9 (da 0.6.0 à 0.7.8 também conectam, cada uma com a versão do Savage Wind que ela pede; a 0.5.8.2 e as anteriores não conectam mais).
 
 1. **Celular hospeda:** carregue um save, abra **Configurações > Multijogador > Criar sala** e use o endereço e o código
    exibidos para entrar pelo menu Co-op do PC. Se deixar o campo vazio, o app gera um código. Celulares entram pela
