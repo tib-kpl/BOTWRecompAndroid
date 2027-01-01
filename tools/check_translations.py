@@ -12,7 +12,7 @@ FORMAT = re.compile(r'%(?:\d+\$)?[-+#0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|ll|[hl
 
 
 def placeholders(text):
-    return FORMAT.findall(text)
+    return [p for p in FORMAT.findall(text) if p != '%%']  # (a literal percent sign may sit anywhere)
 
 
 def catalog(path):

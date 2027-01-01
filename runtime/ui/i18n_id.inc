@@ -1782,7 +1782,7 @@
 {"For results you can compare, start with a cool phone, off the charger, and leave it alone until the report.",
  "Agar hasilnya bisa dibandingkan, mulailah saat ponsel dingin, tidak diisi daya, dan jangan disentuh sampai laporan muncul."},
 {"%.1f fps on average, %.1f the 1%% low.",
- "Rata-rata %.1f fps, 1%% low %.1f."},
+ "Rata-rata %.1f fps, %.1f untuk 1%% low."},
 {"Last benchmark",
  "Benchmark terakhir"},
 {"Set up the game files first.",
