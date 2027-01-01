@@ -46,6 +46,8 @@ typedef _Bool bool;
 #define atomic_fetch_add_explicit(p, v, o) __c11_atomic_fetch_add((p), (v), (o))
 #define atomic_fetch_sub_explicit(p, v, o) __c11_atomic_fetch_sub((p), (v), (o))
 #define atomic_load_explicit(p, o) __c11_atomic_load((p), (o))
+#define atomic_store_explicit(p, v, o) __c11_atomic_store((p), (v), (o))
+#define memory_order_release __ATOMIC_RELEASE
 #define atomic_thread_fence(o) __c11_atomic_thread_fence(o)
 typedef enum {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -84,6 +86,7 @@ static uint8_t guest[65536], arena[4096];
 #define HEAP_BASE ((uintptr_t)guest)
 #define HEAP_MAX sizeof guest
 static bool gcopy_mode;
+static _Atomic bool heap_place_done;
 static int tracking_calls;
 static uint64_t tracking_lo, tracking_hi;
 static void plat_write_tracking_enable(uint64_t lo, uint64_t hi) {
